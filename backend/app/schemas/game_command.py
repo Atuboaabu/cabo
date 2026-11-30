@@ -71,6 +71,19 @@ class TakeFromDiscardPileCommandOutcome(BaseModel):
 class TakeFromDiscardPileCommandRequest(BaseModel):
     request_id: UUID
 
+class CallCaboCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class CallCaboCommandRequest(BaseModel):
+    request_id: UUID
+
 class SingleCardReplaceCommandOutcome(BaseModel):
     status: Literal[
         "Accepted",

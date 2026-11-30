@@ -142,3 +142,9 @@ class AbilityUndoNotAllowedException(Exception):
 
 class AbilityUndoDiscardChangedException(Exception):
     pass
+
+class CaboAlreadyCalledException(Exception):
+    pass
+
+class CaboNotAllowedException(Exception):
+    pass

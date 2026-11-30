@@ -86,6 +86,10 @@ class GameView(BaseModel):
     discard_pile: DiscardPileView
     active_turn: ActiveTurnView | None
     active_ability: PublicAbilityView | None = None
+    cabo_caller_account_id: UUID | None = None
+    final_turns_remaining_account_ids: list[UUID] = Field(
+        default_factory=list
+    )
     initial_peek_deadline_at: datetime | None
     server_time: datetime
     schema_version: int = Field(ge=1)
@@ -175,6 +179,7 @@ class DecisionContextView(BaseModel):
     legal_actions: list[Literal[
         "DrawFromDrawPile",
         "TakeFromDiscardPile",
+        "CallCabo",
         "DiscardDrawPileCard",
         "SingleCardReplace",
         "MultiCardReplace",
@@ -215,3 +220,57 @@ class AbilityRevealView(BaseModel):
 
 class GameTurnTimeoutResult(BaseModel):
     status: Literal["Transitioned", "NotDue", "NotApplicable"]
+
+class RoundResultCardView(BaseModel):
+    position: Annotated[int, Field(ge=0)]
+    value: Annotated[int, Field(ge=0, le=13)]
+
+class PlayerRoundResultView(BaseModel):
+    account_id: UUID
+    username: str
+    seat_index: Annotated[int, Field(ge=0, le=3)]
+    final_hand_cards: list[RoundResultCardView]
+    hand_sum: int = Field(ge=0)
+    round_score: int = Field(ge=0)
+    extra_penalty_points: int = Field(ge=0)
+    is_cabo_caller: bool
+    cabo_success: bool | None
+    is_kamikaze: bool
+    game_total_after: int = Field(ge=0)
+    reset_applied: bool
+
+class RoundResultView(BaseModel):
+    game_session_id: UUID
+    round_number: int = Field(ge=1)
+    completed_at: datetime
+    cabo_caller_account_id: UUID | None
+    players: list[PlayerRoundResultView]
+
+class RoundResultPlayerSummaryView(BaseModel):
+    account_id: UUID
+    seat_index: Annotated[int, Field(ge=0, le=3)]
+    round_score: int = Field(ge=0)
+
+class RoundResultSummaryView(BaseModel):
+    round_number: int = Field(ge=1)
+    completed_at: datetime
+    cabo_caller_account_id: UUID | None
+    players: list[RoundResultPlayerSummaryView]
+
+class GamePlayerProgressView(BaseModel):
+    account_id: UUID
+    username: str
+    seat_index: Annotated[int, Field(ge=0, le=3)]
+    game_total: int = Field(ge=0)
+    score_reset_used: bool
+
+class GameResultView(BaseModel):
+    game_session_id: UUID
+    state: str
+    completed_at: datetime | None
+    active_round_number: int | None
+    latest_completed_round: RoundResultView | None
+    previous_rounds: list[RoundResultSummaryView]
+    players: list[GamePlayerProgressView]
+    winner_account_ids: list[UUID]
+    server_time: datetime

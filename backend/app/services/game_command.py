@@ -9,6 +9,7 @@ from app.models import GameCommandRequest, UserAccount, GamePlayer
 from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          InitialPeekCommandOutcome, InitialPeekCompleteCommandOutcome,
                          DrawPilePrivateViewCommandOutCome, TakeFromDiscardPileCommandOutcome,
+                         CallCaboCommandOutcome,
                          SingleCardReplaceCommandOutcome, SingleCardReplaceCommandPayload,
                          DiscardDrawPileCardCommandOutcome,
                          MultiCardReplaceCommandPayload,
@@ -40,6 +41,7 @@ def normalize_command_payload(
         "DrawFromDrawPile",
         "TakeFromDiscardPile",
         "DiscardDrawPileCard",
+        "CallCabo",
     ):
         return {}
     elif command_type == "SingleCardReplace":
@@ -183,6 +185,8 @@ BUSINESS_REJECTIONS = {
     exceptions.AbilityWindowExpiredException: "ABILITY_WINDOW_EXPIRED",
     exceptions.AbilityUndoNotAllowedException: "ABILITY_UNDO_NOT_ALLOWED",
     exceptions.AbilityUndoDiscardChangedException: "ABILITY_UNDO_DISCARD_CHANGED",
+    exceptions.CaboAlreadyCalledException: "CABO_ALREADY_CALLED",
+    exceptions.CaboNotAllowedException: "CABO_NOT_ALLOWED",
 }
 
 def initial_peek_command(
@@ -789,6 +793,135 @@ def execute_discard_draw_pile_card_command(
         )
 
         return discard_draw_pile_card_command(
+            session,
+            user,
+            game_session_id,
+            request_id
+        )
+
+def call_cabo_command(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    request_id: UUID,
+)->CallCaboCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "CallCabo",
+            {}
+        )
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "CallCabo",
+            payload
+        )
+
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "CallCabo",
+                payload
+            ):
+                outcome = CallCaboCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = CallCaboCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = CallCaboCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason"),
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            completed_turn = game.apply_call_cabo(
+                session,
+                user_account,
+                game_session_id
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return CallCaboCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        game_round = game_context.get_active_round(
+            session,
+            game_session_id
+        )
+        if game_round is None:
+            raise exceptions.InvalidGameStateException()
+
+        game_turn.advance_turn_after_completion(
+            session,
+            game_session,
+            game_round,
+            completed_turn
+        )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return CallCaboCommandOutcome(
+            status="Accepted",
+            replayed=False,
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_call_cabo_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+)->CallCaboCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return call_cabo_command(
             session,
             user,
             game_session_id,

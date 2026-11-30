@@ -1,6 +1,6 @@
 import uuid
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import (ForeignKey, String, func, DateTime,
+from sqlalchemy import (ForeignKey, String, func, DateTime, Integer,
                         CheckConstraint, Index, text,
                         UniqueConstraint, Boolean)
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -14,7 +14,7 @@ class GameSession(Base):
     __tablename__ = "game_sessions"
     __table_args__ = (
         CheckConstraint(
-            "state IN ('Starting', 'Playing', 'Finished', 'Aborted')",
+            "state IN ('Starting', 'Playing', 'Completed', 'Aborted')",
             name="ck_game_sessions_state"
         ),
         Index(
@@ -91,6 +91,10 @@ class GamePlayer(Base):
         CheckConstraint(
             "initial_peek_1st_card_id <> initial_peek_2nd_card_id",
             name="ck_game_players_peek_distinct"
+        ),
+        CheckConstraint(
+            "game_total >= 0",
+            name="ck_game_players_game_total_nonnegative"
         )
     )
 
@@ -144,6 +148,20 @@ class GamePlayer(Base):
         nullable=True
     )
 
+    game_total: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0")
+    )
+
+    score_reset_used: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
 class GameRound(Base):
     __tablename__ = "game_rounds"
     __table_args__ = (
@@ -176,6 +194,10 @@ class GameRound(Base):
             "OR starting_game_player_id IS NOT NULL",
             name="ck_game_rounds_starting_player_valid"
         ),
+        CheckConstraint(
+            "state <> 'FinalTurns' OR cabo_caller_game_player_id IS NOT NULL",
+            name="ck_game_rounds_final_turns_caller_valid"
+        ),
         Index(
             "uq_game_rounds_active_game_session_id",
             "game_session_id",
@@ -207,6 +229,11 @@ class GameRound(Base):
     )
 
     starting_game_player_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("game_players.id"),
+        nullable=True
+    )
+
+    cabo_caller_game_player_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("game_players.id"),
         nullable=True
     )
@@ -436,6 +463,123 @@ class GameTurn(Base):
     extra_penalty_points: Mapped[int] = mapped_column(
         default=0,
         server_default=text("0"),
+        nullable=False
+    )
+
+    is_final_turn: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
+class GameRoundResult(Base):
+    __tablename__ = "game_round_results"
+    __table_args__ = (
+        UniqueConstraint(
+            "game_round_id",
+            "game_player_id",
+            name="uq_game_round_results_round_player"
+        ),
+        CheckConstraint(
+            "hand_sum >= 0",
+            name="ck_game_round_results_hand_sum_nonnegative"
+        ),
+        CheckConstraint(
+            "round_score >= 0",
+            name="ck_game_round_results_round_score_nonnegative"
+        ),
+        CheckConstraint(
+            "extra_penalty_points >= 0",
+            name="ck_game_round_results_extra_penalty_nonnegative"
+        ),
+        CheckConstraint(
+            "game_total_after >= 0",
+            name="ck_game_round_results_game_total_nonnegative"
+        ),
+        CheckConstraint(
+            "cabo_success IS NULL OR is_cabo_caller",
+            name="ck_game_round_results_cabo_caller_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        primary_key=True
+    )
+
+    game_session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    game_round_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_rounds.id"),
+        nullable=False
+    )
+
+    game_player_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_players.id"),
+        nullable=False
+    )
+
+    hand_sum: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    round_score: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    extra_penalty_points: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0")
+    )
+
+    is_cabo_caller: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
+    cabo_success: Mapped[bool | None] = mapped_column(
+        Boolean,
+        nullable=True
+    )
+
+    is_kamikaze: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
+    game_total_after: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    reset_applied: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
+    final_hand_values: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
         nullable=False
     )
 

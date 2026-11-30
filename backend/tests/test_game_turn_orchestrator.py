@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.exc import exceptions
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
-                        GameSession, GameTurn, GameTurnAbility,
+                        GameRoundResult, GameSession, GameTurn, GameTurnAbility,
                         GameTurnReplace, Room, UserAccount)
 from app.services import game, game_command, game_turn
 
@@ -46,6 +46,11 @@ def _cleanup(
             session.execute(
                 delete(GameCommandRequest).where(
                     GameCommandRequest.game_session_id == game_session_id
+                )
+            )
+            session.execute(
+                delete(GameRoundResult).where(
+                    GameRoundResult.game_session_id == game_session_id
                 )
             )
             session.execute(
@@ -107,6 +112,7 @@ def game_fixture(
     turn_state: str = "AwaitingCardDecision",
     deadline_offset: timedelta = timedelta(seconds=90),
     acting_hand_values: tuple[int, ...] | None = None,
+    hand_values_by_seat: dict[int, tuple[int, ...]] | None = None,
 ):
     suffix = uuid.uuid4().hex
     now = datetime.now(timezone.utc)
@@ -193,15 +199,22 @@ def game_fixture(
                         game_session_id=game_session.id,
                         game_round_id=game_round.id,
                         value=(
-                            acting_hand_values[position]
+                            hand_values_by_seat[player.seat_index][position]
                             if (
-                                player.seat_index == acting_seat and
-                                acting_hand_values is not None
+                                hand_values_by_seat is not None and
+                                player.seat_index in hand_values_by_seat
                             )
                             else (
-                                7
-                                if player.seat_index == acting_seat and position == 0
-                                else (player.seat_index + position) % 14
+                                acting_hand_values[position]
+                                if (
+                                    player.seat_index == acting_seat and
+                                    acting_hand_values is not None
+                                )
+                                else (
+                                    7
+                                    if player.seat_index == acting_seat and position == 0
+                                    else (player.seat_index + position) % 14
+                                )
                             )
                         ),
                         location="Hand",
@@ -368,6 +381,46 @@ def expire(fixture: GameFixture):
     with Session(engine) as session:
         return game.expire_game_turn(
             session,
+            fixture.game_session_id,
+        )
+
+
+def call_cabo(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.call_cabo_command(
+            session,
+            user,
+            fixture.game_session_id,
+            request_id,
+        )
+
+
+def get_game_result(
+    fixture: GameFixture,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game.get_game_result(
+            session,
+            user,
             fixture.game_session_id,
         )
 
@@ -675,7 +728,7 @@ def test_replace_schedules_next_turn_clockwise(
             assert "value" not in replaced_card.model_dump()
 
 
-def test_empty_draw_pile_enters_settling_without_successor():
+def test_empty_draw_pile_settles_round_and_starts_next_round():
     with game_fixture(
         seats=(0, 1, 2),
         acting_seat=1,
@@ -696,7 +749,44 @@ def test_empty_draw_pile_enters_settling_without_successor():
 
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
-            assert game_round.state == "Settling"
+            assert game_round.state == "Completed"
+            assert game_round.ended_at is not None
+
+            game_results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                ).order_by(GameRoundResult.game_player_id)
+            ).scalars().all()
+            assert len(game_results) == 3
+            results_by_player_id = {
+                result.game_player_id: result
+                for result in game_results
+            }
+            assert results_by_player_id[
+                fixture.player_by_seat[0]
+            ].round_score == 6
+            assert results_by_player_id[
+                fixture.player_by_seat[1]
+            ].round_score == 20
+            assert results_by_player_id[
+                fixture.player_by_seat[2]
+            ].round_score == 14
+            assert all(
+                result.cabo_success is None
+                for result in game_results
+            )
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+            assert (
+                next_round.starting_game_player_id
+                == fixture.player_by_seat[0]
+            )
 
             turns = session.execute(
                 select(GameTurn).where(
@@ -724,6 +814,14 @@ def test_empty_draw_pile_enters_settling_without_successor():
             assert old_card.location == "DiscardPile"
             assert old_card.face_up is True
 
+            card_in_new_round_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == next_round.id,
+                )
+            ).scalar_one()
+            assert card_in_new_round_count > 0
+
         for seat in (0, 1, 2):
             with Session(engine) as session:
                 viewer = session.get(
@@ -736,24 +834,47 @@ def test_empty_draw_pile_enters_settling_without_successor():
                     viewer,
                     fixture.game_session_id,
                 )
-                assert view.phase == "Settling"
+                assert view.phase == "InitialPeek"
                 assert view.active_turn is None
-                assert view.initial_peek_deadline_at is None
-                assert view.draw_pile.card_count == 0
-                assert view.discard_pile.top_card_value == fixture.old_card_value
+                assert view.initial_peek_deadline_at is not None
+                assert view.draw_pile.card_count > 0
 
                 acting_player_view = next(
                     player
                     for player in view.players
                     if player.account_id == fixture.account_by_seat[fixture.acting_seat]
                 )
-                hidden_card = next(
-                    card
-                    for card in acting_player_view.hand_cards
-                    if card.position == 0
+                for card in acting_player_view.hand_cards:
+                    assert card.face_up is False
+                    assert "value" not in card.model_dump()
+
+                result = game.get_game_result(
+                    session,
+                    viewer,
+                    fixture.game_session_id,
                 )
-                assert hidden_card.face_up is False
-                assert "value" not in hidden_card.model_dump()
+                assert result.state == "Playing"
+                assert result.active_round_number == 2
+                assert result.latest_completed_round is not None
+                assert result.latest_completed_round.round_number == 1
+                assert len(result.previous_rounds) == 0
+                assert result.winner_account_ids == []
+                final_hand_by_account = {
+                    player.account_id: player.final_hand_cards
+                    for player in result.latest_completed_round.players
+                }
+                assert len(final_hand_by_account) == 3
+                assert all(
+                    len(cards) == 4
+                    for cards in final_hand_by_account.values()
+                )
+
+                game_result_player = next(
+                    player
+                    for player in result.players
+                    if player.account_id == fixture.account_by_seat[1]
+                )
+                assert game_result_player.game_total == 20
 
         with Session(engine) as session:
             user = session.get(
@@ -1128,7 +1249,7 @@ def test_discard_rejects_non_draw_pile_source():
             }
 
 
-def test_discard_last_draw_pile_card_enters_settling():
+def test_discard_last_draw_pile_card_settles_round():
     with game_fixture(draw_pile_count=0) as fixture:
         outcome = discard(fixture, uuid.uuid4())
         assert outcome.status == "Accepted"
@@ -1143,7 +1264,42 @@ def test_discard_last_draw_pile_card_enters_settling():
 
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
-            assert game_round.state == "Settling"
+            assert game_round.state == "Completed"
+            assert game_round.ended_at is not None
+
+            game_results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            assert len(game_results) == 2
+
+            act_result = next(
+                result
+                for result in game_results
+                if result.game_player_id == fixture.player_by_seat[0]
+            )
+            other_result = next(
+                result
+                for result in game_results
+                if result.game_player_id == fixture.player_by_seat[1]
+            )
+            assert act_result.hand_sum == 13
+            assert act_result.round_score == 13
+            assert other_result.hand_sum == 10
+            assert other_result.round_score == 10
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+            assert (
+                next_round.starting_game_player_id
+                == fixture.player_by_seat[1]
+            )
 
             assert fixture.main_card_id is not None
             main_card = session.get(GameCard, fixture.main_card_id)
@@ -1302,8 +1458,8 @@ def test_consecutive_turns_advance_across_players():
 @pytest.mark.parametrize(
     "draw_pile_count,expected_actions",
     [
-        (2, ["DrawFromDrawPile", "TakeFromDiscardPile"]),
-        (0, ["TakeFromDiscardPile"]),
+        (2, ["DrawFromDrawPile", "TakeFromDiscardPile", "CallCabo"]),
+        (0, ["TakeFromDiscardPile", "CallCabo"]),
     ],
 )
 def test_decision_context_awaiting_action(
@@ -1577,7 +1733,18 @@ def test_timeout_not_applicable_after_round_left_playing():
 
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
-            assert game_round.state == "Settling"
+            assert game_round.state == "Completed"
+
+            active_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.state.in_(
+                        ("InitialReveal", "Playing", "FinalTurns", "Settling")
+                    ),
+                )
+            ).scalar_one()
+            assert active_round.round_number == 2
+            assert active_round.state == "InitialReveal"
 
 
 def test_multi_replace_success_freezes_then_commits_at_chosen_position():
@@ -2081,7 +2248,8 @@ def test_multi_replace_last_main_card_three_card_mismatch_applies_house_rule():
 
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
-            assert game_round.state == "Settling"
+            assert game_round.state == "Completed"
+            assert game_round.ended_at is not None
 
             turns = session.execute(
                 select(GameTurn).where(
@@ -2092,6 +2260,27 @@ def test_multi_replace_last_main_card_three_card_mismatch_applies_house_rule():
             assert turns[0].state == "Completed"
             assert turns[0].ended_at is not None
             assert turns[0].extra_penalty_points == 10
+
+            round_result = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                    GameRoundResult.game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                )
+            ).scalar_one()
+            assert round_result.hand_sum == 17
+            assert round_result.round_score == 27
+            assert round_result.extra_penalty_points == 10
+            assert round_result.game_total_after == 27
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
 
             replace_row = session.execute(
                 select(GameTurnReplace).where(
@@ -2264,7 +2453,8 @@ def test_timeout_awaiting_placement_penalty_uses_left_and_settles():
         with Session(engine) as session:
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
-            assert game_round.state == "Settling"
+            assert game_round.state == "Completed"
+            assert game_round.ended_at is not None
 
             turns = session.execute(
                 select(GameTurn).where(
@@ -2274,6 +2464,13 @@ def test_timeout_awaiting_placement_penalty_uses_left_and_settles():
             assert len(turns) == 1
             assert turns[0].state == "Completed"
             assert turns[0].extra_penalty_points == 0
+
+            round_results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            assert len(round_results) == 2
 
             replace_row = session.execute(
                 select(GameTurnReplace).where(
@@ -2325,6 +2522,7 @@ def test_timeout_awaiting_placement_penalty_uses_left_and_settles():
             draw_pile_count = session.execute(
                 select(func.count()).select_from(GameCard).where(
                     GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
                     GameCard.location == "DrawPile",
                 )
             ).scalar_one()
@@ -3324,3 +3522,760 @@ def test_end_ability_without_target_completes_turn():
 
         with pytest.raises(exceptions.GameTurnStateErrorException):
             get_ability_reveal(fixture, seat=fixture.acting_seat)
+
+
+def test_call_cabo_enters_final_turns_and_exposes_caller():
+    with game_fixture(
+        seats=(0, 1, 2),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+    ) as fixture:
+        non_actor = call_cabo(fixture, uuid.uuid4(), seat=1)
+        assert non_actor.status == "Rejected"
+        assert non_actor.reason == "REQUESTER_WRONG"
+
+        request_id = uuid.uuid4()
+        first = call_cabo(fixture, request_id)
+        assert first.status == "Accepted"
+        assert first.replayed is False
+
+        replay = call_cabo(fixture, request_id)
+        assert replay.status == "Accepted"
+        assert replay.replayed is True
+
+        repeated = call_cabo(fixture, uuid.uuid4())
+        assert repeated.status == "Rejected"
+        assert repeated.reason == "CABO_ALREADY_CALLED"
+
+        during_final_turn = call_cabo(fixture, uuid.uuid4(), seat=1)
+        assert during_final_turn.status == "Rejected"
+        assert during_final_turn.reason == "CABO_ALREADY_CALLED"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+            assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "FinalTurns"
+            assert (
+                game_round.cabo_caller_game_player_id
+                == fixture.player_by_seat[0]
+            )
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[0].is_final_turn is False
+            assert turns[1].state == "AwaitingAction"
+            assert turns[1].is_final_turn is True
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
+
+            viewer = session.get(
+                UserAccount,
+                fixture.account_by_seat[0],
+            )
+            assert viewer is not None
+            view = game.get_game_view(
+                session,
+                viewer,
+                fixture.game_session_id,
+            )
+            assert view.phase == "FinalTurns"
+            assert (
+                view.cabo_caller_account_id
+                == fixture.account_by_seat[0]
+            )
+            assert view.final_turns_remaining_account_ids == [
+                fixture.account_by_seat[1],
+                fixture.account_by_seat[2],
+            ]
+            assert view.active_turn is not None
+            assert (
+                view.active_turn.acting_account_id
+                == fixture.account_by_seat[1]
+            )
+            for player in view.players:
+                for card in player.hand_cards:
+                    assert card.face_up is False
+                    assert "value" not in card.model_dump()
+
+        for seat in (0, 1, 2):
+            result = get_game_result(fixture, seat=seat)
+            assert result.state == "Playing"
+            assert result.latest_completed_round is None
+            assert result.previous_rounds == []
+            assert result.active_round_number == 1
+
+
+def test_final_turns_progress_clockwise_then_settle_and_start_next_round():
+    with game_fixture(
+        seats=(0, 1, 2),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 2, 2),
+            2: (3, 3, 3, 3),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        with Session(engine) as session:
+            active_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(active_turns) == 1
+            assert active_turns[0].is_final_turn is True
+            assert active_turns[0].game_player_id == fixture.player_by_seat[2]
+
+        view = get_game_view(fixture, seat=0)
+        assert view.phase == "FinalTurns"
+        assert view.final_turns_remaining_account_ids == [
+            fixture.account_by_seat[2],
+        ]
+
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=2,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=2).status == "Accepted"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Completed"
+            assert game_round.ended_at is not None
+
+            results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            assert len(results) == 3
+            results_by_player = {
+                result.game_player_id: result
+                for result in results
+            }
+            caller_result = results_by_player[fixture.player_by_seat[0]]
+            assert caller_result.is_cabo_caller is True
+            assert caller_result.cabo_success is True
+            assert caller_result.round_score == 0
+            assert caller_result.game_total_after == 0
+            assert results_by_player[
+                fixture.player_by_seat[1]
+            ].round_score == 8
+            assert results_by_player[
+                fixture.player_by_seat[2]
+            ].round_score == 12
+            assert all(
+                result.is_kamikaze is False
+                for result in results
+            )
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert [turn.is_final_turn for turn in turns] == [
+                False,
+                True,
+                True,
+            ]
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+            assert (
+                next_round.starting_game_player_id
+                == fixture.player_by_seat[0]
+            )
+
+        result = get_game_result(fixture, seat=2)
+        assert result.state == "Playing"
+        assert result.active_round_number == 2
+        assert result.latest_completed_round is not None
+        assert result.latest_completed_round.round_number == 1
+        assert result.latest_completed_round.cabo_caller_account_id == (
+            fixture.account_by_seat[0]
+        )
+        assert len(result.latest_completed_round.players) == 3
+        assert all(
+            len(player.final_hand_cards) == 4
+            for player in result.latest_completed_round.players
+        )
+
+        next_round_view = get_game_view(fixture, seat=1)
+        assert next_round_view.phase == "InitialPeek"
+
+        after_settlement_cabo = call_cabo(fixture, uuid.uuid4())
+        assert after_settlement_cabo.status == "Rejected"
+        assert after_settlement_cabo.reason == "CABO_NOT_ALLOWED"
+
+
+def test_call_cabo_with_empty_draw_pile_settles_without_final_turns():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=0,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 2, 2),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+
+        with Session(engine) as session:
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Completed"
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                )
+            ).scalars().all()
+            assert len(turns) == 1
+            assert turns[0].is_final_turn is False
+            assert turns[0].state == "Completed"
+
+            results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            assert len(results) == 2
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+
+
+def test_final_turn_emptying_draw_pile_settles_before_remaining_players():
+    with game_fixture(
+        seats=(0, 1, 2),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=1,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 2, 2),
+            2: (3, 3, 3, 3),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        with Session(engine) as session:
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Completed"
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert [turn.is_final_turn for turn in turns] == [False, True]
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
+
+            results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            assert len(results) == 3
+            results_by_player = {
+                result.game_player_id: result
+                for result in results
+            }
+            assert results_by_player[
+                fixture.player_by_seat[0]
+            ].cabo_success is True
+            assert results_by_player[
+                fixture.player_by_seat[2]
+            ].round_score == 12
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+
+
+def test_cabo_failure_applies_penalty_and_tie_counts_as_success():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (10, 10, 10, 10),
+            1: (1, 1, 1, 1),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        with Session(engine) as session:
+            results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            results_by_player = {
+                result.game_player_id: result
+                for result in results
+            }
+            caller_result = results_by_player[fixture.player_by_seat[0]]
+            assert caller_result.hand_sum == 40
+            assert caller_result.cabo_success is False
+            assert caller_result.round_score == 50
+            assert caller_result.game_total_after == 50
+            assert results_by_player[
+                fixture.player_by_seat[1]
+            ].round_score == 4
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert (
+                next_round.starting_game_player_id
+                == fixture.player_by_seat[1]
+            )
+
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (1, 1, 1, 1),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        with Session(engine) as session:
+            caller_result = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                    GameRoundResult.game_player_id == fixture.player_by_seat[0],
+                )
+            ).scalar_one()
+            assert caller_result.hand_sum == 4
+            assert caller_result.cabo_success is True
+            assert caller_result.round_score == 0
+
+
+def test_kamikaze_overrides_cabo_and_extra_penalties():
+    with game_fixture(
+        seats=(0, 1, 2),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (12, 12, 13, 13),
+            2: (5, 5, 5, 5),
+        },
+    ) as fixture:
+        assert call_cabo(fixture, uuid.uuid4()).status == "Accepted"
+
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=2,
+        ).status == "Accepted"
+        assert discard(fixture, uuid.uuid4(), seat=2).status == "Accepted"
+
+        with Session(engine) as session:
+            results = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                )
+            ).scalars().all()
+            results_by_player = {
+                result.game_player_id: result
+                for result in results
+            }
+            caller_result = results_by_player[fixture.player_by_seat[0]]
+            kamikaze_result = results_by_player[fixture.player_by_seat[1]]
+            third_result = results_by_player[fixture.player_by_seat[2]]
+
+            assert kamikaze_result.is_kamikaze is True
+            assert kamikaze_result.cabo_success is None
+            assert kamikaze_result.round_score == 0
+            assert kamikaze_result.game_total_after == 0
+
+            assert caller_result.cabo_success is None
+            assert caller_result.round_score == 50
+            assert caller_result.game_total_after == 50
+
+            assert third_result.is_kamikaze is False
+            assert third_result.round_score == 50
+            assert third_result.game_total_after == 50
+
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert (
+                next_round.starting_game_player_id
+                == fixture.player_by_seat[1]
+            )
+
+
+def _set_game_total(
+    fixture: GameFixture,
+    seat: int,
+    game_total: int,
+    score_reset_used: bool = False,
+) -> None:
+    with Session(engine) as session:
+        player = session.get(GamePlayer, fixture.player_by_seat[seat])
+        assert player is not None
+        player.game_total = game_total
+        player.score_reset_used = score_reset_used
+        session.commit()
+
+
+def _finish_cabo_round(
+    fixture: GameFixture,
+    final_turn_seats: tuple[int, ...],
+) -> None:
+    assert call_cabo(
+        fixture,
+        uuid.uuid4(),
+    ).status == "Accepted"
+    for final_turn_seat in final_turn_seats:
+        assert draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=final_turn_seat,
+        ).status == "Accepted"
+        assert discard(
+            fixture,
+            uuid.uuid4(),
+            seat=final_turn_seat,
+        ).status == "Accepted"
+
+
+def test_round_score_reset_at_exactly_100_applies_once():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        _set_game_total(fixture, 1, 90)
+        _finish_cabo_round(fixture, (1,))
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+
+            other_result = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                    GameRoundResult.game_player_id == fixture.player_by_seat[1],
+                )
+            ).scalar_one()
+            assert other_result.round_score == 10
+            assert other_result.reset_applied is True
+            assert other_result.game_total_after == 50
+
+            other_player = session.get(
+                GamePlayer,
+                fixture.player_by_seat[1],
+            )
+            assert other_player is not None
+            assert other_player.game_total == 50
+            assert other_player.score_reset_used is True
+
+        result = get_game_result(fixture, seat=1)
+        player_progress = next(
+            player
+            for player in result.players
+            if player.account_id == fixture.account_by_seat[1]
+        )
+        assert player_progress.game_total == 50
+        assert player_progress.score_reset_used is True
+
+
+def test_score_reset_is_not_applied_twice():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        _set_game_total(fixture, 1, 90, score_reset_used=True)
+        _finish_cabo_round(fixture, (1,))
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+
+            other_result = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == fixture.game_round_id,
+                    GameRoundResult.game_player_id == fixture.player_by_seat[1],
+                )
+            ).scalar_one()
+            assert other_result.reset_applied is False
+            assert other_result.game_total_after == 100
+
+            other_player = session.get(
+                GamePlayer,
+                fixture.player_by_seat[1],
+            )
+            assert other_player is not None
+            assert other_player.game_total == 100
+
+
+def test_score_over_100_completes_game_and_result_view():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        _set_game_total(fixture, 1, 91)
+        _finish_cabo_round(fixture, (1,))
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Completed"
+            assert game_session.ended_at is not None
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Completed"
+
+            active_round_count = session.execute(
+                select(func.count()).select_from(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.state.in_(
+                        ("InitialReveal", "Playing", "FinalTurns", "Settling")
+                    ),
+                )
+            ).scalar_one()
+            assert active_round_count == 0
+
+            caller_player = session.get(
+                GamePlayer,
+                fixture.player_by_seat[0],
+            )
+            other_player = session.get(
+                GamePlayer,
+                fixture.player_by_seat[1],
+            )
+            assert caller_player is not None
+            assert other_player is not None
+            assert caller_player.game_total == 0
+            assert other_player.game_total == 101
+
+        result = get_game_result(fixture, seat=0)
+        assert result.state == "Completed"
+        assert result.active_round_number is None
+        assert result.winner_account_ids == [fixture.account_by_seat[0]]
+        assert result.latest_completed_round is not None
+        assert result.latest_completed_round.round_number == 1
+        latest_cards_by_account = {
+            player.account_id: player.final_hand_cards
+            for player in result.latest_completed_round.players
+        }
+        assert len(latest_cards_by_account) == 2
+        assert all(
+            len(cards) == 4
+            for cards in latest_cards_by_account.values()
+        )
+
+        ended_cabo = call_cabo(fixture, uuid.uuid4())
+        assert ended_cabo.status == "Rejected"
+        assert ended_cabo.reason == "GAME_ENDED"
+
+
+def test_game_result_keeps_full_detail_for_latest_round_only():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        now = datetime.now(timezone.utc)
+        with Session(engine) as session:
+            current_round = session.get(GameRound, fixture.game_round_id)
+            assert current_round is not None
+            current_round.round_number = 2
+            current_round.starting_game_player_id = (
+                fixture.player_by_seat[0]
+            )
+
+            historical_round = GameRound(
+                game_session_id=fixture.game_session_id,
+                round_number=1,
+                state="Completed",
+                starting_game_player_id=fixture.player_by_seat[0],
+                cabo_caller_game_player_id=fixture.player_by_seat[0],
+                started_at=now - timedelta(minutes=5),
+                ended_at=now - timedelta(minutes=4),
+            )
+            session.add(historical_round)
+            session.flush()
+
+            for seat, (hand_sum, round_score, total_after) in {
+                0: (10, 10, 10),
+                1: (6, 6, 6),
+            }.items():
+                session.add(
+                    GameRoundResult(
+                        game_session_id=fixture.game_session_id,
+                        game_round_id=historical_round.id,
+                        game_player_id=fixture.player_by_seat[seat],
+                        hand_sum=hand_sum,
+                        round_score=round_score,
+                        extra_penalty_points=0,
+                        is_cabo_caller=(seat == 0),
+                        cabo_success=(False if seat == 0 else None),
+                        is_kamikaze=False,
+                        game_total_after=total_after,
+                        reset_applied=False,
+                        final_hand_values=[
+                            {"position": 0, "value": 4},
+                            {"position": 1, "value": 5},
+                            {"position": 2, "value": 1},
+                            {"position": 3, "value": 0},
+                        ],
+                    )
+                )
+            session.commit()
+
+        _finish_cabo_round(fixture, (1,))
+
+        result = get_game_result(fixture, seat=1)
+        assert result.state == "Playing"
+        assert result.active_round_number == 3
+        assert result.latest_completed_round is not None
+        assert result.latest_completed_round.round_number == 2
+        assert all(
+            len(player.final_hand_cards) == 4
+            for player in result.latest_completed_round.players
+        )
+
+        assert len(result.previous_rounds) == 1
+        previous_round = result.previous_rounds[0]
+        assert previous_round.round_number == 1
+        assert previous_round.cabo_caller_account_id == (
+            fixture.account_by_seat[0]
+        )
+        assert {
+            player.seat_index: player.round_score
+            for player in previous_round.players
+        } == {0: 10, 1: 6}
+        for player in previous_round.players:
+            assert set(player.model_dump()) == {
+                "account_id",
+                "seat_index",
+                "round_score",
+            }

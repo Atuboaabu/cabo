@@ -7,7 +7,8 @@ from collections import defaultdict
 
 from app.models import (UserAccount, Room, RoomMember,
                         GameSession, GamePlayer, GameRound, GameCard,
-                        GameTurn, GameTurnReplace, GameTurnAbility)
+                        GameTurn, GameTurnReplace, GameTurnAbility,
+                        GameRoundResult)
 from app.exc import exceptions
 from app.schemas import (GameStartResponse, InitialPeekResult,
                          InitialPeekCompleteResult, InitialPeekTimeoutResult,
@@ -20,7 +21,11 @@ from app.schemas import (GameStartResponse, InitialPeekResult,
                          DiscardPileMainCardDecisionView,
                          ReplacePlacementView, GameTurnTimeoutResult,
                          PublicAbilityView, AbilityTargetContextView,
-                         AbilityRevealContextView, AbilityRevealView)
+                         AbilityRevealContextView, AbilityRevealView,
+                         RoundResultCardView, PlayerRoundResultView,
+                         RoundResultView, RoundResultPlayerSummaryView,
+                         RoundResultSummaryView, GamePlayerProgressView,
+                         GameResultView)
 from app.database import engine
 from app.services import auth, game_context
 from app.services.game_turn import advance_turn_after_completion
@@ -31,8 +36,11 @@ from app.game_logic import (build_cabo_deck, shuffle_deck, deal_initial_cards,
 ROUND_STATE_TO_LEGACY_PHASE = {
     "InitialReveal": "InitialPeek",
     "Playing": "PlayerTurn",
+    "FinalTurns": "FinalTurns",
     "Settling": "Settling",
 }
+
+GAMEPLAY_ROUND_STATES = ("Playing", "FinalTurns")
 
 ABILITY_BY_CARD_VALUE = {
     7: "Peek",
@@ -456,6 +464,241 @@ def complete_initial_peek(
         session.rollback()
         raise
 
+def get_game_result(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+)->GameResultView:
+    try:
+        game_session = session.get(GameSession, game_session_id)
+        if game_session is None:
+            raise exceptions.GameNotAccessibleException()
+
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+        if game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        players_info = session.execute(
+            select(
+                GamePlayer,
+                UserAccount.username,
+            ).join(
+                UserAccount,
+                GamePlayer.account_id == UserAccount.id
+            ).where(
+                GamePlayer.game_session_id == game_session_id
+            ).order_by(
+                GamePlayer.seat_index
+            )
+        ).all()
+        if not 2 <= len(players_info) <= 4:
+            raise exceptions.GamePlayerCountInvalidException()
+
+        players_by_id = {
+            player.id: player
+            for player, _ in players_info
+        }
+
+        completed_rounds = session.execute(
+            select(GameRound).where(
+                GameRound.game_session_id == game_session_id,
+                GameRound.state == "Completed"
+            ).order_by(
+                GameRound.round_number.desc()
+            )
+        ).scalars().all()
+        latest_round = completed_rounds[0] if completed_rounds else None
+        previous_rounds = completed_rounds[1:]
+
+        latest_result_rows = []
+        if latest_round is not None:
+            latest_result_rows = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_round_id == latest_round.id,
+                    GameRoundResult.game_session_id == game_session_id,
+                )
+            ).scalars().all()
+            if len(latest_result_rows) != len(players_info):
+                raise exceptions.InvalidGameStateException()
+
+        latest_results_by_player_id = {
+            result.game_player_id: result
+            for result in latest_result_rows
+        }
+
+        latest_completed_round: RoundResultView | None = None
+        if latest_round is not None:
+            if latest_round.ended_at is None:
+                raise exceptions.InvalidGameStateException()
+
+            player_views: list[PlayerRoundResultView] = []
+            for player, username in players_info:
+                result = latest_results_by_player_id.get(player.id)
+                if result is None:
+                    raise exceptions.InvalidGameStateException()
+                player_views.append(
+                    PlayerRoundResultView(
+                        account_id=player.account_id,
+                        username=username,
+                        seat_index=player.seat_index,
+                        final_hand_cards=[
+                            RoundResultCardView(
+                                position=card.get("position"),
+                                value=card.get("value"),
+                            )
+                            for card in result.final_hand_values
+                        ],
+                        hand_sum=result.hand_sum,
+                        round_score=result.round_score,
+                        extra_penalty_points=result.extra_penalty_points,
+                        is_cabo_caller=result.is_cabo_caller,
+                        cabo_success=result.cabo_success,
+                        is_kamikaze=result.is_kamikaze,
+                        game_total_after=result.game_total_after,
+                        reset_applied=result.reset_applied,
+                    )
+                )
+
+            cabo_caller_account_id = None
+            if latest_round.cabo_caller_game_player_id is not None:
+                cabo_caller = players_by_id.get(
+                    latest_round.cabo_caller_game_player_id
+                )
+                if cabo_caller is None:
+                    raise exceptions.InvalidGameStateException()
+                cabo_caller_account_id = cabo_caller.account_id
+
+            latest_completed_round = RoundResultView(
+                game_session_id=game_session_id,
+                round_number=latest_round.round_number,
+                completed_at=latest_round.ended_at,
+                cabo_caller_account_id=cabo_caller_account_id,
+                players=player_views,
+            )
+
+        previous_round_views: list[RoundResultSummaryView] = []
+        if previous_rounds:
+            previous_result_rows = session.execute(
+                select(GameRoundResult).where(
+                    GameRoundResult.game_session_id == game_session_id,
+                    GameRoundResult.game_round_id.in_(
+                        [round_.id for round_ in previous_rounds]
+                    ),
+                )
+            ).scalars().all()
+            results_by_round_id: dict[UUID, list[GameRoundResult]] = defaultdict(list)
+            for result in previous_result_rows:
+                results_by_round_id[result.game_round_id].append(result)
+
+            for previous_round in previous_rounds:
+                if previous_round.ended_at is None:
+                    raise exceptions.InvalidGameStateException()
+                round_results = results_by_round_id.get(
+                    previous_round.id,
+                    []
+                )
+                if len(round_results) != len(players_info):
+                    raise exceptions.InvalidGameStateException()
+
+                cabo_caller_account_id = None
+                if previous_round.cabo_caller_game_player_id is not None:
+                    cabo_caller = players_by_id.get(
+                        previous_round.cabo_caller_game_player_id
+                    )
+                    if cabo_caller is None:
+                        raise exceptions.InvalidGameStateException()
+                    cabo_caller_account_id = cabo_caller.account_id
+
+                round_player_summaries = [
+                    RoundResultPlayerSummaryView(
+                        account_id=players_by_id[result.game_player_id].account_id,
+                        seat_index=players_by_id[result.game_player_id].seat_index,
+                        round_score=result.round_score,
+                    )
+                    for result in sorted(
+                        round_results,
+                        key=lambda result: players_by_id[
+                            result.game_player_id
+                        ].seat_index
+                    )
+                ]
+                previous_round_views.append(
+                    RoundResultSummaryView(
+                        round_number=previous_round.round_number,
+                        completed_at=previous_round.ended_at,
+                        cabo_caller_account_id=cabo_caller_account_id,
+                        players=round_player_summaries,
+                    )
+                )
+
+        active_round = session.execute(
+            select(GameRound).where(
+                GameRound.game_session_id == game_session_id,
+                GameRound.state.in_(game_context.ACTIVE_ROUND_STATES)
+            )
+        ).scalar_one_or_none()
+
+        winner_account_ids: list[UUID] = []
+        if game_session.state == "Completed" and latest_round is not None:
+            lowest_total = min(player.game_total for player, _ in players_info)
+            total_candidate_ids = {
+                player.id
+                for player, _ in players_info
+                if player.game_total == lowest_total
+            }
+            lowest_round_score = min(
+                result.round_score
+                for result in latest_result_rows
+                if result.game_player_id in total_candidate_ids
+            )
+            winner_candidate_ids = {
+                result.game_player_id
+                for result in latest_result_rows
+                if (result.game_player_id in total_candidate_ids and
+                    result.round_score == lowest_round_score)
+            }
+            winner_account_ids = [
+                player.account_id
+                for player, _ in players_info
+                if player.id in winner_candidate_ids
+            ]
+
+        result = GameResultView(
+            game_session_id=game_session_id,
+            state=game_session.state,
+            completed_at=game_session.ended_at,
+            active_round_number=(
+                active_round.round_number
+                if active_round is not None
+                else None
+            ),
+            latest_completed_round=latest_completed_round,
+            previous_rounds=previous_round_views,
+            players=[
+                GamePlayerProgressView(
+                    account_id=player.account_id,
+                    username=username,
+                    seat_index=player.seat_index,
+                    game_total=player.game_total,
+                    score_reset_used=player.score_reset_used,
+                )
+                for player, username in players_info
+            ],
+            winner_account_ids=winner_account_ids,
+            server_time=datetime.now(timezone.utc),
+        )
+
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+
 def expire_initial_peek(
     session: Session,
     game_session_id: UUID
@@ -648,6 +891,36 @@ def get_game_view(
         
         active_turn_view: ActiveTurnView | None = None
         active_ability_view: PublicAbilityView | None = None
+        cabo_caller_account_id: UUID | None = None
+        final_turns_remaining_account_ids: list[UUID] = []
+
+        if game_round.cabo_caller_game_player_id is not None:
+            cabo_caller = players_by_id.get(
+                game_round.cabo_caller_game_player_id
+            )
+            if cabo_caller is None:
+                raise exceptions.InvalidGameStateException()
+            cabo_caller_account_id = cabo_caller.account_id
+
+        if game_round.state == "FinalTurns":
+            if game_round.cabo_caller_game_player_id is None:
+                raise exceptions.InvalidGameStateException()
+
+            completed_final_turn_player_ids = set(session.execute(
+                select(GameTurn.game_player_id).where(
+                    GameTurn.game_session_id == game_session_id,
+                    GameTurn.game_round_id == game_round.id,
+                    GameTurn.is_final_turn.is_(True),
+                    GameTurn.state == "Completed",
+                )
+            ).scalars().all())
+            final_turns_remaining_account_ids = [
+                game_player.account_id
+                for game_player, _ in players_info
+                if (game_player.id != game_round.cabo_caller_game_player_id
+                    and game_player.id not in completed_final_turn_player_ids)
+            ]
+
         game_turn = session.execute(
             select(GameTurn).where(
                 GameTurn.game_session_id==game_session_id,
@@ -662,7 +935,7 @@ def get_game_view(
             
             if game_round.initial_peek_deadline_at is None:
                 raise exceptions.InvalidGameStateException()
-        elif game_round.state == "Playing":
+        elif game_round.state in GAMEPLAY_ROUND_STATES:
             if game_turn is None:
                 raise exceptions.InvalidGameStateException()
 
@@ -729,6 +1002,10 @@ def get_game_view(
             discard_pile=discard_pile_view,
             active_turn=active_turn_view,
             active_ability=active_ability_view,
+            cabo_caller_account_id=cabo_caller_account_id,
+            final_turns_remaining_account_ids=(
+                final_turns_remaining_account_ids
+            ),
             initial_peek_deadline_at=(
                 game_round.initial_peek_deadline_at
                 if game_round.state == "InitialReveal"
@@ -1429,7 +1706,7 @@ def apply_multi_card_replace(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -1565,7 +1842,7 @@ def apply_complete_replace_placement(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -1698,7 +1975,7 @@ def apply_draw_from_drawpile(
     )
 
     if (game_session.state != "Playing" or 
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
@@ -1774,7 +2051,7 @@ def get_current_action_private_view(
         )
 
         if (game_session.state != "Playing" or 
-            game_round.state != "Playing"):
+            game_round.state not in GAMEPLAY_ROUND_STATES):
             raise exceptions.InvalidGameStateException()
 
         game_turn = session.execute(
@@ -1830,7 +2107,7 @@ def apply_take_from_discardpile(
     )
 
     if (game_session.state != "Playing" or 
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
@@ -1888,7 +2165,7 @@ def apply_single_card_replace(
     )
 
     if (game_session.state != "Playing" or 
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
@@ -1949,6 +2226,53 @@ def apply_single_card_replace(
     session.flush()
     return game_turn
 
+def apply_call_cabo(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if game_session.state != "Playing":
+        raise exceptions.InvalidGameStateException()
+
+    if (game_round.state == "FinalTurns" or
+        game_round.cabo_caller_game_player_id is not None):
+        raise exceptions.CaboAlreadyCalledException()
+
+    if game_round.state != "Playing":
+        raise exceptions.CaboNotAllowedException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingAction":
+        raise exceptions.CaboNotAllowedException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    game_round.cabo_caller_game_player_id = game_player.id
+    _mark_turn_completed(game_turn, now)
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
 def apply_discard_draw_pile_card(
     session: Session,
     user_account: UserAccount,
@@ -1963,7 +2287,7 @@ def apply_discard_draw_pile_card(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -2023,7 +2347,7 @@ def apply_discard_draw_pile_card_with_ability(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -2121,7 +2445,7 @@ def apply_confirm_ability_target(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -2274,7 +2598,7 @@ def apply_end_ability(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -2329,7 +2653,7 @@ def apply_undo_ability_discard(
     )
 
     if (game_session.state != "Playing" or
-        game_round.state != "Playing"):
+        game_round.state not in GAMEPLAY_ROUND_STATES):
         raise exceptions.InvalidGameStateException()
 
     game_turn = _get_active_game_turn(
@@ -2431,7 +2755,7 @@ def get_ability_reveal(
         )
 
         if (game_session.state != "Playing" or
-            game_round.state != "Playing"):
+            game_round.state not in GAMEPLAY_ROUND_STATES):
             raise exceptions.InvalidGameStateException()
 
         game_turn = _get_active_game_turn(
@@ -2516,7 +2840,7 @@ def get_decision_context(
         )
 
         if (game_session.state != "Playing" or
-            game_round.state != "Playing"):
+            game_round.state not in GAMEPLAY_ROUND_STATES):
             raise exceptions.InvalidGameStateException()
 
         game_turn = _get_active_game_turn(
@@ -2574,6 +2898,9 @@ def get_decision_context(
             ).scalar_one()
             if discard_pile_card_count > 0:
                 legal_actions.append("TakeFromDiscardPile")
+
+            if game_round.state == "Playing":
+                legal_actions.append("CallCabo")
 
             if not legal_actions:
                 raise exceptions.InvalidGameStateException()
@@ -2859,7 +3186,7 @@ def expire_game_turn(
             session,
             game_session_id
         )
-        if game_round is None or game_round.state != "Playing":
+        if game_round is None or game_round.state not in GAMEPLAY_ROUND_STATES:
             session.commit()
             return GameTurnTimeoutResult(status="NotApplicable")
 

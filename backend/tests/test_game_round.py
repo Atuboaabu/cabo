@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
-                        GameSession, GameTurn, Room, RoomMember, UserAccount)
+                        GameRoundResult, GameSession, GameTurn, Room,
+                        RoomMember, UserAccount)
 from app.services import game
 from app.worker import game_timeout_worker
 
@@ -48,6 +49,11 @@ def _cleanup(
             session.execute(
                 delete(GameCommandRequest).where(
                     GameCommandRequest.game_session_id == game_session_id
+                )
+            )
+            session.execute(
+                delete(GameRoundResult).where(
+                    GameRoundResult.game_session_id == game_session_id
                 )
             )
             session.execute(

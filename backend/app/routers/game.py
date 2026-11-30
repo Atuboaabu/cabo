@@ -7,6 +7,7 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          InitialPeekCompleteCommandRequest, DrawPilePrivateViewCommandOutCome,
                          DrawPilePrivateViewCommandRequest, DrawPilePrivateView,
                          TakeFromDiscardPileCommandRequest, TakeFromDiscardPileCommandOutcome,
+                         CallCaboCommandRequest, CallCaboCommandOutcome,
                          SingleCardReplaceCommandRequest, SingleCardReplaceCommandOutcome,
                          DiscardDrawPileCardCommandRequest, DiscardDrawPileCardCommandOutcome,
                          MultiCardReplaceCommandRequest, MultiCardReplaceCommandOutcome,
@@ -20,6 +21,7 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          EndAbilityCommandOutcome,
                          UndoAbilityDiscardCommandRequest,
                          UndoAbilityDiscardCommandOutcome,
+                         GameResultView,
                          DecisionContextView, AbilityRevealView,)
 from app.depencicies import OriginCheckDep, SessionDep, ActiveUserDep
 from app.services import game_command, game
@@ -70,6 +72,22 @@ def get_game_view(
     game_session_id: UUID,
 ):
     return game.get_game_view(
+        session,
+        user,
+        game_session_id
+    )
+
+@router.get(
+    "/{game_session_id}/result",
+    status_code=status.HTTP_200_OK,
+    response_model=GameResultView
+)
+def get_game_result(
+    session: SessionDep,
+    user: ActiveUserDep,
+    game_session_id: UUID,
+):
+    return game.get_game_result(
         session,
         user,
         game_session_id
@@ -268,6 +286,33 @@ async def discard_draw_pile_card_command(
 
     outcome = await run_in_threadpool(
         game_command.execute_discard_draw_pile_card_command,
+        token,
+        game_session_id,
+        body.request_id
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/call-cabo",
+    status_code=status.HTTP_200_OK,
+    response_model=CallCaboCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def call_cabo_command(
+    request: Request,
+    game_session_id: UUID,
+    body: CallCaboCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_call_cabo_command,
         token,
         game_session_id,
         body.request_id
