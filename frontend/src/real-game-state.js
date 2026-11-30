@@ -46,6 +46,7 @@ const contextKey=c=>{
 };
 export function createRealGameState({
  api,createSocket,storage=null,getAccountId=()=>null,onChange=()=>{},onUnauthorized=()=>{},
+ onAborted=()=>{},onForcedClose=()=>{},
  setTimeoutFn=globalThis.setTimeout,clearTimeoutFn=globalThis.clearTimeout,
  setIntervalFn=globalThis.setInterval,clearIntervalFn=globalThis.clearInterval
 }={}){
@@ -58,6 +59,7 @@ export function createRealGameState({
  let queued=false,reading=false,privateRequest=0,actionRequest=0,resultRequest=0,timeoutAttempts=0,offsetMs=0;
  let expectedRoomId=null,endedLocally=false,expired=false,deadlineTimer=null,actionTimer=null,handshakeTimer=null;
  let highestRevision=-1,resultRecheck=false,pendingDrawValue=null,pendingDrawTurnId=null;
+ let abortedNotified=false,reconnectSuppressed=false,changeRunning=false,changeQueued=false,forcedCloseFlow=null;
  const emit=(options)=>{state.peekAllowed=!!inWindow();onChange(state,options);};
  const save=id=>{try{id?storage?.setItem(KEY,id):storage?.removeItem(KEY);}catch{}};
  const closeSocket=()=>{const currentSocket=socket;socket=null;currentSocket?.close();};
@@ -100,6 +102,7 @@ export function createRealGameState({
   state.result=null;state.resultLoading=false;state.resultError='';state.showResult=false;state.terminal=false;
   queued=false;reading=false;timeoutAttempts=0;reconnectAttempt=0;resultRecheck=false;
   expectedRoomId=null;endedLocally=false;expired=false;highestRevision=-1;pendingDrawValue=null;pendingDrawTurnId=null;
+  abortedNotified=false;reconnectSuppressed=false;changeRunning=false;changeQueued=false;forcedCloseFlow=null;
   if(!keepLocator){state.gameId=null;save(null);}emit();
  }
  function adjustClock(serverTime,rttMs){
@@ -167,31 +170,72 @@ export function createRealGameState({
   },delay);
  }
  function scheduleReconnect(){
-  if(reconnectTimer!=null||!state.gameId||state.terminal)return;
+  if(reconnectTimer!=null||!state.gameId||state.terminal||reconnectSuppressed)return;
   const token=generation;
   const delay=Math.min(30000,1000*2**Math.min(reconnectAttempt++,5));
   reconnectTimer=setTimeoutFn(async()=>{
    reconnectTimer=null;
-   if(token!==generation||!state.gameId||state.terminal)return;
+   if(token!==generation||!state.gameId||state.terminal||reconnectSuppressed)return;
    if(await refresh())connect();
    else if(token===generation&&state.gameId&&!state.terminal)scheduleReconnect();
   },delay);
  }
+ // game.changed is only a hint: GameResult is authoritative for terminal
+ // states, and a Playing result is followed by the normal GameView sync.
+ async function syncAfterChange(){
+  if(!state.gameId||state.terminal)return;
+  if(changeRunning){changeQueued=true;return;}
+  changeRunning=true;
+  try{
+   do{
+    changeQueued=false;
+    const token=generation,id=state.gameId;
+    if(!id||!state.view||state.terminal)break;
+    await loadResult({silent:true,afterChange:true});
+    if(token!==generation||state.gameId!==id||state.terminal)break;
+    if(state.result?.state==='Playing')await refresh();
+   }while(changeQueued&&state.gameId&&!state.terminal);
+  }finally{changeRunning=false;}
+ }
+ async function handleForcedClose(){
+  if(forcedCloseFlow)return forcedCloseFlow;
+  forcedCloseFlow=(async()=>{
+   const token=generation;
+   if(state.gameId&&!state.terminal)await loadResult({silent:true,afterChange:true});
+   if(token!==generation)return;
+   if(!state.terminal&&state.gameId){
+    await refresh();
+    if(token!==generation)return;
+    if(state.view&&!state.error)state.error='服务器已关闭实时连接，请手动同步对局状态。';
+    emit();
+   }
+   onForcedClose(state.result);
+  })().finally(()=>{forcedCloseFlow=null;});
+  return forcedCloseFlow;
+ }
  function connect(){
-  if(!state.gameId||!state.view||state.terminal||socket||reconnectTimer!=null)return;
+  if(!state.gameId||!state.view||state.terminal||socket||reconnectTimer!=null||reconnectSuppressed)return;
   const id=state.gameId,token=generation;
   const current=()=>token===generation&&socket===candidate;
   const clearHandshake=()=>{if(handshakeTimer!=null)clearTimeoutFn(handshakeTimer);handshakeTimer=null;};
   const candidate=createSocket({
-   onChanged:changed=>{if(current()&&changed.toLowerCase()===id.toLowerCase()&&!state.terminal)void refresh();},
+   onChanged:changed=>{if(current()&&changed.toLowerCase()===id.toLowerCase()&&!state.terminal)void syncAfterChange();},
    onOpen:opened=>{
     if(!current()||opened.toLowerCase()!==id.toLowerCase())return;
     clearHandshake();state.wsConnected=true;reconnectAttempt=0;emit();void (async()=>{if(await refresh()&&inWindow())void loadPrivate();})();
    },
-   onClosed:closed=>{
+   onClosed:(closed,code)=>{
     if(!current()||closed.toLowerCase()!==id.toLowerCase())return;
-    clearHandshake();socket=null;state.wsConnected=false;
-    clearPrivate();emit();void refresh();scheduleReconnect();
+    clearHandshake();socket=null;state.wsConnected=false;clearPrivate();
+    if(code===1008){
+     // 1008 means the server revoked or invalidated this connection. A
+     // reconnect would only repeat it, so verify the authoritative result
+     // and room membership instead.
+     reconnectSuppressed=true;
+     if(!state.error)state.error='服务器已关闭实时连接，正在确认对局与房间状态。';
+     emit();void handleForcedClose();return;
+    }
+    emit();void refresh();scheduleReconnect();
    }
   });
   socket=candidate;
@@ -239,7 +283,7 @@ export function createRealGameState({
   if(token!==generation||seq!==actionRequest||state.context!==context)return false;
   try{
    const v=await api.getCurrentActionPrivateView(state.gameId);
-   if(token!==generation||seq!==actionRequest||state.context!==context)return false;
+   if(token!==generation||seq!==actionRequest||state.context!==context||state.terminal)return false;
    if(nowServer()>=state.turnDeadlineMs){clearTurnSecrets({invalidate:false});return false;}
    state.currentActionValue=v.value;return true;
   }catch(e){
@@ -256,7 +300,7 @@ export function createRealGameState({
   if(token!==generation||seq!==actionRequest||state.context!==context)return false;
   try{
    const v=await api.getAbilityReveal(state.gameId);
-   if(token!==generation||seq!==actionRequest||state.context!==context)return false;
+   if(token!==generation||seq!==actionRequest||state.context!==context||state.terminal)return false;
    if(v.game_session_id.toLowerCase()!==state.gameId.toLowerCase()||v.account_id!==getAccountId()||
       v.turn_id!==context.turn_id||v.ability_type!==context.ability_reveal?.ability_type||
       v.target_owner_account_id!==context.ability_reveal?.target_owner_account_id||
@@ -293,7 +337,7 @@ export function createRealGameState({
    }
    return false;
   }
-  if(token!==generation||seq!==actionRequest||state.gameId!==id)return false;
+  if(token!==generation||seq!==actionRequest||state.gameId!==id||state.terminal)return false;
   if(context.game_session_id.toLowerCase()!==id?.toLowerCase()||context.account_id!==getAccountId()||
      context.turn_id!==v.active_turn?.id){
    clearActionContext();state.error='行动上下文已更新，请同步权威视图。';return false;
@@ -321,7 +365,7 @@ export function createRealGameState({
   scheduleActionDeadline();
   return true;
  }
- async function loadResult({silent=false}={}){
+ async function loadResult({silent=false,afterChange=false}={}){
   if(!state.gameId)return false;
   const id=state.gameId,token=generation,seq=++resultRequest;
   if(!silent){state.showResult=true;state.resultError='';}
@@ -332,6 +376,7 @@ export function createRealGameState({
    state.result=r;state.resultLoading=false;state.resultError='';
    if(r.state==='Playing'){
     state.terminal=false;
+    if(silent&&afterChange)return false;
     if(silent){
      if(!resultRecheck){resultRecheck=true;queued=true;state.error='对局状态已变化，正在重新同步。';emit();return false;}
      state.error='服务端报告对局仍在进行，请稍后同步。';
@@ -343,7 +388,9 @@ export function createRealGameState({
    clearPrivate();clearTurnSecrets({invalidate:true});clearActionContext();
    state.turnDeadlineMs=null;state.turnRemainingSeconds=null;state.deadlineMs=null;state.remainingSeconds=null;
    cancelTimers();closeSocket();state.wsConnected=false;queued=false;resultRecheck=false;
-   emit();return true;
+   emit();
+   if(r.state==='Aborted'&&!abortedNotified){abortedNotified=true;onAborted(r);}
+   return true;
   }catch(e){
    if(token!==generation||seq!==resultRequest)return false;
    state.resultLoading=false;state.resultError=e.message||'无法读取对局结果。';
@@ -361,7 +408,7 @@ export function createRealGameState({
   reading=true;const id=state.gameId,token=generation,startedAt=Date.now();
   try{
    const v=await api.getGame(id);
-   if(token!==generation||state.gameId!==id)return false;
+   if(token!==generation||state.gameId!==id||state.terminal)return false;
    if(v.id.toLowerCase()!==id.toLowerCase()||v.viewer_account_id!==getAccountId()||
       (expectedRoomId&&v.room_id!==expectedRoomId)){
     const e=new Error('游戏、房间或当前账号身份不一致。');e.code='INVALID_RESPONSE';throw e;
@@ -385,17 +432,23 @@ export function createRealGameState({
    }
    await syncActionState(v,token);
    if(token!==generation||state.gameId!==id)return false;
+   if(state.terminal){clearActionContext();return false;}
    emit();return true;
   }catch(e){
    if(token!==generation)return false;
    state.loading=false;
-   if(e.status===409&&(e.code==='GAME_STATE_INVALID'||e.code==='GAME_ALREADY_ENDED')){
+   if(e.status===409){
+    // GET /games/{id} no longer exposes a live view once the Game is
+    // Completed or Aborted. Treat every 409 as "read the result" instead of
+    // surfacing a state-conflict error.
+    state.error='';
     clearPrivate();clearTurnSecrets({invalidate:true});state.view=null;state.context=null;
     state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
-    await loadResult({silent:true});
+    const resultLoaded=await loadResult({silent:true});
+    if(!resultLoaded&&!state.terminal&&state.resultError){state.error=state.resultError;emit();}
     return false;
    }
-   if([401,403,404,409].includes(e?.status)||e?.code==='INVALID_RESPONSE'){
+   if([401,403,404].includes(e?.status)||e?.code==='INVALID_RESPONSE'){
     clearPrivate();clearTurnSecrets({invalidate:true});cancelTimers();closeSocket();
     state.view=null;state.wsConnected=false;state.command=null;state.outcomeUnknown=false;state.context=null;
     if(e.status===401)onUnauthorized();
@@ -595,6 +648,7 @@ export function createRealGameState({
     ?await api.initialPeek(id,command.requestId,command.position)
     :await api.completeInitialPeek(id,command.requestId);
    if(token!==generation||state.command!==command)return false;
+   if(state.terminal){state.command=null;state.outcomeUnknown=false;clearPrivate();return false;}
    if(out.status==='NotYetDetermined'){
     command.unknown=true;state.outcomeUnknown=true;state.error='结果尚未确定，请用原请求 ID 重试。';emit();return false;
    }
@@ -617,6 +671,7 @@ export function createRealGameState({
    return out.status==='Accepted';
   }catch(e){
    if(token!==generation||state.command!==command)return false;
+   if(state.terminal){state.command=null;state.outcomeUnknown=false;clearPrivate();return false;}
    if(e.outcomeUnknown){
     command.unknown=true;state.outcomeUnknown=true;
     state.error='操作结果未知，请重试原请求，不要再次选择目标。';
@@ -634,6 +689,7 @@ export function createRealGameState({
   try{
    const out=await callGameApi(id,command);
    if(token!==generation||state.command!==command)return false;
+   if(state.terminal){state.command=null;state.outcomeUnknown=false;clearTurnSecrets();return false;}
    if(out.status==='NotYetDetermined'){
     command.unknown=true;state.outcomeUnknown=true;
     state.error='结果尚未确定，请使用原请求 ID 重试。';emit();return false;
@@ -660,6 +716,7 @@ export function createRealGameState({
    return out.status==='Accepted';
   }catch(e){
    if(token!==generation||state.command!==command)return false;
+   if(state.terminal){state.command=null;state.outcomeUnknown=false;clearTurnSecrets();return false;}
    if(e.outcomeUnknown){
     command.unknown=true;state.outcomeUnknown=true;
     state.error='操作结果未知，请重试原请求，不要再次选择目标。';

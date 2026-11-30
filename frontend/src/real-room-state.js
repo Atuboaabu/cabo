@@ -374,13 +374,16 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
   function allowedMutation(action,targetAccountId){
     const me=authorizedMember();
     if(!me)return false;
-    if(action==='ready')return !me.is_host;
+    const hostAccountId=state.view.host_account_id;
+    const isHost=hostAccountId===me.account_id;
+    if(action==='ready')return !isHost;
     if(action==='leave')return true;
-    if(action==='disband')return me.is_host;
-    if(action==='kick')return me.is_host&&targetAccountId!==me.account_id&&
-      state.view.members.some(member=>member.account_id===targetAccountId&&!member.is_host);
-    if(action==='start')return me.is_host&&state.view.members.length>=2&&
-      state.view.members.length<=4&&state.view.members.filter(member=>!member.is_host)
+    if(action==='disband')return isHost;
+    if(action==='kick')return isHost&&targetAccountId!==me.account_id&&
+      targetAccountId!==hostAccountId&&
+      state.view.members.some(member=>member.account_id===targetAccountId);
+    if(action==='start')return isHost&&state.view.members.length>=2&&
+      state.view.members.length<=4&&state.view.members.filter(member=>member.account_id!==hostAccountId)
         .every(member=>member.is_ready);
     return false;
   }
@@ -449,7 +452,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
   }
   async function setReady(ready){
     const me=authorizedMember();
-    if(!me||me.is_host||typeof ready!=='boolean'||ready===me.is_ready)return false;
+    if(!me||state.view.host_account_id===me.account_id||typeof ready!=='boolean'||ready===me.is_ready)return false;
     return mutate('ready',{ready});
   }
   async function leaveRoom(){return mutate('leave');}

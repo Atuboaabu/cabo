@@ -266,7 +266,7 @@ function resultMarkup(s){
  const status=terminal?(r.state==='Completed'?'完成':'中止'):'进行中';
  let banner;
  if(r.state==='Completed')banner='<div class="result-banner"><span class="eyebrow">WINNER</span><h2>'+esc(winners.length?winners.join('、'):'服务器未返回赢家')+'</h2><p>对局已完成，以下为服务器返回的最终结算。</p></div>';
- else if(r.state==='Aborted')banner='<div class="result-banner"><span class="eyebrow">ABORTED</span><h2>对局已中止</h2><p>服务器返回该对局已中止，无赢家。</p></div>';
+ else if(r.state==='Aborted')banner='<div class="result-banner"><span class="eyebrow">ABORTED</span><h2>对局已被房主中止</h2><p>本局无赢家。'+(r.latest_completed_round?'以下为已完成轮次的历史结算。':'')+'</p></div>';
  else banner='<div class="result-banner"><span class="eyebrow">IN PROGRESS</span><h2>对局仍在进行</h2><p>当前第 '+esc(r.active_round_number??'—')+' 轮尚未结束；以下是已完成轮次与当前累计，不代表最终胜负。</p></div>';
  const progress='<section class="result-panel"><span class="eyebrow">累计进度</span><h2>玩家总分</h2><div class="result-table-wrap"><table class="result-table"><thead><tr><th scope="col">玩家</th><th scope="col">累计分</th><th scope="col">分数重置</th></tr></thead><tbody>'+
   players.map(p=>'<tr><th scope="row">'+esc(p.username)+'</th><td>'+esc(p.game_total)+'</td><td>'+(p.score_reset_used?'已使用':'未使用')+'</td></tr>').join('')+'</tbody></table></div></section>';
