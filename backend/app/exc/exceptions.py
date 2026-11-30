@@ -109,3 +109,6 @@ class NoDiscardPileException(Exception):
 
 class InvalidReplaceTargetException(Exception):
     pass
+
+class InvalidDiscardSourceException(Exception):
+    pass

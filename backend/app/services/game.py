@@ -14,9 +14,14 @@ from app.schemas import (GameStartResponse, InitialPeekResult,
                          GamePlayerView, GameView, FaceDownCardView, FaceUpCardView,
                          CardView, DrawPileView, DiscardPileView, DrawPilePrivateView, 
                          ActiveTurnView, InitialPeekCardView,
-                         InitialPeekPrivateView, TakeFromDiscardPileResult)
+                         InitialPeekPrivateView, TakeFromDiscardPileResult,
+                         DecisionContextView, DecisionTargetView,
+                         DrawPileMainCardDecisionView,
+                         DiscardPileMainCardDecisionView,
+                         GameTurnTimeoutResult)
 from app.database import engine
 from app.services import auth, game_context
+from app.services.game_turn import advance_turn_after_completion
 from app.game_logic import (build_cabo_deck, shuffle_deck, deal_initial_cards,
                             INITIAL_PEEK_DURATION_SECONDS, TURN_DURATION_SECONDS)
 from app.database import engine
@@ -804,6 +809,112 @@ def verify_game_ws_access(
         else:
             return user.id
 
+def _get_active_game_turn(
+    session: Session,
+    game_session_id: UUID,
+    game_round_id: UUID,
+)->GameTurn | None:
+    return session.execute(
+        select(GameTurn).where(
+            GameTurn.game_session_id == game_session_id,
+            GameTurn.game_round_id == game_round_id,
+            GameTurn.ended_at.is_(None)
+        )
+    ).scalar_one_or_none()
+
+def _get_pending_main_card(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_turn: GameTurn,
+)->GameCard:
+    if game_turn.main_card_id is None:
+        raise exceptions.InvalidGameStateException()
+
+    main_card = session.execute(
+        select(GameCard).where(
+            GameCard.id == game_turn.main_card_id,
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "PendingAction"
+        )
+    ).scalar_one_or_none()
+    if main_card is None:
+        raise exceptions.InvalidGameStateException()
+
+    return main_card
+
+def _next_discard_pile_position(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+)->int:
+    max_discard_position = session.execute(
+        select(func.max(GameCard.position)).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "DiscardPile"
+        )
+    ).scalar_one_or_none()
+
+    return (
+        max_discard_position + 1
+        if max_discard_position is not None
+        else 0
+    )
+
+def _discard_pending_main_card(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_turn: GameTurn,
+    main_card: GameCard,
+    completed_at: datetime,
+)->None:
+    main_card.location = "DiscardPile"
+    main_card.owner_game_player_id = None
+    main_card.face_up = True
+    main_card.position = _next_discard_pile_position(
+        session,
+        game_session,
+        game_round
+    )
+
+    game_turn.state = "Completed"
+    game_turn.ended_at = completed_at
+
+def _replace_hand_card_with_pending_main_card(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_turn: GameTurn,
+    old_card: GameCard,
+    main_card: GameCard,
+    completed_at: datetime,
+)->None:
+    new_owner_game_player_id = old_card.owner_game_player_id
+    if new_owner_game_player_id is None:
+        raise exceptions.InvalidGameStateException()
+
+    hand_position = old_card.position
+
+    old_card.location = "DiscardPile"
+    old_card.owner_game_player_id = None
+    old_card.face_up = True
+    old_card.position = _next_discard_pile_position(
+        session,
+        game_session,
+        game_round
+    )
+
+    main_card.location = "Hand"
+    main_card.owner_game_player_id = new_owner_game_player_id
+    main_card.face_up = (game_turn.main_card_source == "DiscardPile")
+    main_card.position = hand_position
+
+    game_turn.state = "Completed"
+    game_turn.ended_at = completed_at
+
 def apply_draw_from_drawpile(
     session: Session,
     user_account: UserAccount,
@@ -1053,36 +1164,346 @@ def apply_single_card_replace(
     ).scalar_one_or_none()
     if old_card is None:
         raise exceptions.InvalidReplaceTargetException()
-    
-    max_discard_position = session.execute(
-        select(func.max(GameCard.position)).where(
-            GameCard.game_session_id == game_session.id,
-            GameCard.game_round_id == game_round.id,
-            GameCard.location == "DiscardPile"
-        )
-    ).scalar_one_or_none()
-    
-    discard_position = (
-        max_discard_position + 1
-        if max_discard_position is not None
-        else 0
+
+    _replace_hand_card_with_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn,
+        old_card,
+        main_card,
+        datetime.now(timezone.utc)
     )
-    hand_position = old_card.position
-
-    old_card.location = "DiscardPile"
-    old_card.owner_game_player_id = None
-    old_card.face_up = True
-    old_card.position = discard_position
-
-    main_card.location = "Hand"
-    main_card.owner_game_player_id = game_player.id
-    main_card.face_up = (game_turn.main_card_source == "DiscardPile")
-    main_card.position = hand_position
-
-    game_turn.state = "Completed"
-    game_turn.ended_at = datetime.now(timezone.utc)
 
     game_session.state_revision += 1
 
     session.flush()
     return game_turn
+
+def apply_discard_draw_pile_card(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingCardDecision":
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+    if (game_turn.main_card_source is None or
+        game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+        raise exceptions.InvalidGameStateException()
+    if game_turn.main_card_source != "DrawPile":
+        raise exceptions.InvalidDiscardSourceException()
+
+    main_card = _get_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn
+    )
+
+    _discard_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn,
+        main_card,
+        now
+    )
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def get_decision_context(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+)->DecisionContextView:
+    try:
+        game_session, game_player, game_round = (
+            game_context.get_locked_game_round_context(
+                session,
+                user_account,
+                game_session_id
+            )
+        )
+
+        if (game_session.state != "Playing" or
+            game_round.state != "Playing"):
+            raise exceptions.InvalidGameStateException()
+
+        game_turn = _get_active_game_turn(
+            session,
+            game_session.id,
+            game_round.id
+        )
+        if game_turn is None:
+            raise exceptions.InvalidGameStateException()
+
+        now = datetime.now(timezone.utc)
+        if game_turn.deadline_at <= now:
+            raise exceptions.GameTurnTimeoutException()
+        if game_turn.game_player_id != game_player.id:
+            raise exceptions.RequesterWrongException()
+
+        hand_cards = session.execute(
+            select(GameCard).where(
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.owner_game_player_id == game_player.id,
+                GameCard.location == "Hand"
+            ).order_by(
+                GameCard.position
+            )
+        ).scalars().all()
+        if not hand_cards:
+            raise exceptions.InvalidGameStateException()
+
+        main_card_view = None
+        replace_targets: list[DecisionTargetView] = []
+
+        if game_turn.state == "AwaitingAction":
+            legal_actions: list[str] = []
+
+            draw_pile_card_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == game_session.id,
+                    GameCard.game_round_id == game_round.id,
+                    GameCard.location == "DrawPile"
+                )
+            ).scalar_one()
+            if draw_pile_card_count > 0:
+                legal_actions.append("DrawFromDrawPile")
+
+            discard_pile_card_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == game_session.id,
+                    GameCard.game_round_id == game_round.id,
+                    GameCard.location == "DiscardPile"
+                )
+            ).scalar_one()
+            if discard_pile_card_count > 0:
+                legal_actions.append("TakeFromDiscardPile")
+
+            if not legal_actions:
+                raise exceptions.InvalidGameStateException()
+
+            decision_type = "ChooseAction"
+
+        elif game_turn.state == "AwaitingCardDecision":
+            if (game_turn.main_card_source is None or
+                game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+                raise exceptions.InvalidGameStateException()
+
+            main_card = _get_pending_main_card(
+                session,
+                game_session,
+                game_round,
+                game_turn
+            )
+
+            if game_turn.main_card_source == "DrawPile":
+                legal_actions = [
+                    "DiscardDrawPileCard",
+                    "SingleCardReplace",
+                ]
+                main_card_view = DrawPileMainCardDecisionView()
+            else:
+                legal_actions = ["SingleCardReplace"]
+                main_card_view = DiscardPileMainCardDecisionView(
+                    value=main_card.value
+                )
+
+            replace_targets = [
+                DecisionTargetView(
+                    owner_account_id=game_player.account_id,
+                    position=game_card.position,
+                    face_up=game_card.face_up
+                )
+                for game_card in hand_cards
+            ]
+            decision_type = "HandleMainCard"
+
+        else:
+            raise exceptions.InvalidGameStateException()
+
+        result = DecisionContextView(
+            game_session_id=game_session.id,
+            round_number=game_round.round_number,
+            turn_id=game_turn.id,
+            turn_number=game_turn.turn_number,
+            account_id=game_player.account_id,
+            decision_type=decision_type,
+            main_card=main_card_view,
+            legal_actions=legal_actions,
+            replace_targets=replace_targets,
+            deadline_at=game_turn.deadline_at,
+            server_time=now,
+            state_revision=game_session.state_revision,
+        )
+
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+
+def expire_game_turn(
+    session: Session,
+    game_session_id: UUID,
+)->GameTurnTimeoutResult:
+    try:
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+
+        if (game_session is None or
+            game_session.ended_at is not None or
+            game_session.state != "Playing"):
+            session.commit()
+            return GameTurnTimeoutResult(status="NotApplicable")
+
+        game_round = game_context.get_active_round(
+            session,
+            game_session_id
+        )
+        if game_round is None or game_round.state != "Playing":
+            session.commit()
+            return GameTurnTimeoutResult(status="NotApplicable")
+
+        game_turn = _get_active_game_turn(
+            session,
+            game_session.id,
+            game_round.id
+        )
+        if game_turn is None:
+            session.commit()
+            return GameTurnTimeoutResult(status="NotApplicable")
+
+        now = datetime.now(timezone.utc)
+        if game_turn.deadline_at > now:
+            session.commit()
+            return GameTurnTimeoutResult(status="NotDue")
+
+        if game_turn.state == "AwaitingAction":
+            draw_card = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == game_session.id,
+                    GameCard.game_round_id == game_round.id,
+                    GameCard.location == "DrawPile"
+                ).order_by(
+                    GameCard.position
+                ).limit(1)
+            ).scalar_one_or_none()
+            if draw_card is None:
+                raise RuntimeError(
+                    "AwaitingAction Turn has no DrawPile card"
+                )
+
+            draw_card.location = "PendingAction"
+            game_turn.main_card_id = draw_card.id
+            game_turn.main_card_source = "DrawPile"
+            game_turn.state = "AwaitingCardDecision"
+
+            _discard_pending_main_card(
+                session,
+                game_session,
+                game_round,
+                game_turn,
+                draw_card,
+                now
+            )
+
+        elif game_turn.state == "AwaitingCardDecision":
+            if (game_turn.main_card_source is None or
+                game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+                raise RuntimeError(
+                    "AwaitingCardDecision Turn has invalid main card source"
+                )
+
+            main_card = _get_pending_main_card(
+                session,
+                game_session,
+                game_round,
+                game_turn
+            )
+
+            if game_turn.main_card_source == "DrawPile":
+                _discard_pending_main_card(
+                    session,
+                    game_session,
+                    game_round,
+                    game_turn,
+                    main_card,
+                    now
+                )
+            else:
+                leftmost_hand_card = session.execute(
+                    select(GameCard).where(
+                        GameCard.game_session_id == game_session.id,
+                        GameCard.game_round_id == game_round.id,
+                        GameCard.owner_game_player_id == game_turn.game_player_id,
+                        GameCard.location == "Hand"
+                    ).order_by(
+                        GameCard.position
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if leftmost_hand_card is None:
+                    raise RuntimeError(
+                        "DiscardPile Turn has no legal hand card"
+                    )
+
+                _replace_hand_card_with_pending_main_card(
+                    session,
+                    game_session,
+                    game_round,
+                    game_turn,
+                    leftmost_hand_card,
+                    main_card,
+                    now
+                )
+
+        else:
+            session.commit()
+            return GameTurnTimeoutResult(status="NotApplicable")
+
+        game_session.state_revision += 1
+
+        advance_turn_after_completion(
+            session,
+            game_session,
+            game_round,
+            game_turn
+        )
+
+        session.commit()
+        return GameTurnTimeoutResult(status="Transitioned")
+    except Exception:
+        session.rollback()
+        raise

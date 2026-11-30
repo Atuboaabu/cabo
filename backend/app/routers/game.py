@@ -6,7 +6,10 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          GameView, InitialPeekPrivateView, InitialPeekCompleteCommandOutcome,
                          InitialPeekCompleteCommandRequest, DrawPilePrivateViewCommandOutCome,
                          DrawPilePrivateViewCommandRequest, DrawPilePrivateView,
-                         TakeFromDiscardPileCommandRequest, TakeFromDiscardPileCommandOutcome,)
+                         TakeFromDiscardPileCommandRequest, TakeFromDiscardPileCommandOutcome,
+                         SingleCardReplaceCommandRequest, SingleCardReplaceCommandOutcome,
+                         DiscardDrawPileCardCommandRequest, DiscardDrawPileCardCommandOutcome,
+                         DecisionContextView,)
 from app.depencicies import OriginCheckDep, SessionDep, ActiveUserDep
 from app.services import game_command, game
 from app.websocket.notification import notification_game_changed
@@ -93,6 +96,22 @@ def get_current_action_private_view(
         game_session_id
     )
 
+@router.get(
+    "/{game_session_id}/decision-context",
+    status_code=status.HTTP_200_OK,
+    response_model=DecisionContextView
+)
+def get_decision_context(
+    session: SessionDep,
+    user: ActiveUserDep,
+    game_session_id: UUID,
+):
+    return game.get_decision_context(
+        session,
+        user,
+        game_session_id
+    )
+
 @router.post(
     "/{game_session_id}/commands/complete-initial-peek",
     status_code=status.HTTP_200_OK,
@@ -115,6 +134,61 @@ async def complete_initial_peek_command(
         body.request_id
     )
     
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/single-card-replace",
+    status_code=status.HTTP_200_OK,
+    response_model=SingleCardReplaceCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def single_card_replace_command(
+    request: Request,
+    game_session_id: UUID,
+    body: SingleCardReplaceCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_single_card_replace_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.position
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/discard-drawpile-card",
+    status_code=status.HTTP_200_OK,
+    response_model=DiscardDrawPileCardCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def discard_draw_pile_card_command(
+    request: Request,
+    game_session_id: UUID,
+    body: DiscardDrawPileCardCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_discard_draw_pile_card_command,
+        token,
+        game_session_id,
+        body.request_id
+    )
+
     if outcome.status == "Accepted" and not outcome.replayed:
         await notification_game_changed(game_session_id)
 

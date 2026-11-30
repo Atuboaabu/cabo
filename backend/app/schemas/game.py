@@ -107,3 +107,42 @@ class DrawPilePrivateView(BaseModel):
 
 class TakeFromDiscardPileResult(BaseModel):
     value: int = Field(ge=0, le=13)
+
+class DecisionTargetView(BaseModel):
+    owner_account_id: UUID
+    position: Annotated[int, Field(ge=0, le=3)]
+    face_up: bool
+
+class DrawPileMainCardDecisionView(BaseModel):
+    source: Literal["DrawPile"] = "DrawPile"
+
+class DiscardPileMainCardDecisionView(BaseModel):
+    source: Literal["DiscardPile"] = "DiscardPile"
+    value: int = Field(ge=0, le=13)
+
+MainCardDecisionView = (
+    DrawPileMainCardDecisionView | DiscardPileMainCardDecisionView
+)
+
+class DecisionContextView(BaseModel):
+    game_session_id: UUID
+    round_number: int = Field(ge=1)
+    turn_id: UUID
+    turn_number: int = Field(gt=0)
+    account_id: UUID
+    decision_type: Literal["ChooseAction", "HandleMainCard"]
+    main_card: MainCardDecisionView | None
+    legal_actions: list[Literal[
+        "DrawFromDrawPile",
+        "TakeFromDiscardPile",
+        "DiscardDrawPileCard",
+        "SingleCardReplace",
+    ]]
+    replace_targets: list[DecisionTargetView]
+    deadline_at: datetime
+    server_time: datetime
+    state_revision: int = Field(ge=0)
+    schema_version: int = Field(default=1, ge=1)
+
+class GameTurnTimeoutResult(BaseModel):
+    status: Literal["Transitioned", "NotDue", "NotApplicable"]

@@ -92,3 +92,16 @@ class SingleCardReplaceCommandPayload(BaseModel):
     )
 
     position: int = Field(ge=0)
+
+class DiscardDrawPileCardCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class DiscardDrawPileCardCommandRequest(BaseModel):
+    request_id: UUID

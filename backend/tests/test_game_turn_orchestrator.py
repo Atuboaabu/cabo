@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.exc import exceptions
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
                         GameSession, GameTurn, Room, UserAccount)
 from app.services import game, game_command, game_turn
@@ -28,7 +29,7 @@ class GameFixture:
     account_by_seat: dict[int, uuid.UUID]
     player_by_seat: dict[int, uuid.UUID]
     acting_seat: int
-    main_card_id: uuid.UUID
+    main_card_id: uuid.UUID | None
     old_card_id: uuid.UUID
     old_card_value: int
     main_card_source: str
@@ -91,6 +92,8 @@ def game_fixture(
     acting_seat: int = 0,
     draw_pile_count: int = 10,
     main_card_source: str = "DrawPile",
+    turn_state: str = "AwaitingCardDecision",
+    deadline_offset: timedelta = timedelta(seconds=90),
 ):
     suffix = uuid.uuid4().hex
     now = datetime.now(timezone.utc)
@@ -190,16 +193,18 @@ def game_fixture(
                     if player.seat_index == acting_seat and position == 0:
                         old_card = game_card
 
-            main_card = GameCard(
-                game_session_id=game_session.id,
-                game_round_id=game_round.id,
-                value=11,
-                location="PendingAction",
-                owner_game_player_id=None,
-                position=0,
-                face_up=(main_card_source == "DiscardPile"),
-            )
-            session.add(main_card)
+            main_card: GameCard | None = None
+            if turn_state == "AwaitingCardDecision":
+                main_card = GameCard(
+                    game_session_id=game_session.id,
+                    game_round_id=game_round.id,
+                    value=11,
+                    location="PendingAction",
+                    owner_game_player_id=None,
+                    position=0,
+                    face_up=(main_card_source == "DiscardPile"),
+                )
+                session.add(main_card)
 
             session.add(
                 GameCard(
@@ -235,11 +240,15 @@ def game_fixture(
                     game_round_id=game_round.id,
                     game_player_id=acting_player.id,
                     turn_number=1,
-                    state="AwaitingCardDecision",
-                    started_at=now,
-                    deadline_at=now + timedelta(seconds=90),
-                    main_card_id=main_card.id,
-                    main_card_source=main_card_source,
+                    state=turn_state,
+                    started_at=(
+                        now + deadline_offset - timedelta(seconds=90)
+                    ),
+                    deadline_at=now + deadline_offset,
+                    main_card_id=main_card.id if main_card else None,
+                    main_card_source=(
+                        main_card_source if main_card else None
+                    ),
                 )
             )
             session.commit()
@@ -250,7 +259,7 @@ def game_fixture(
                 account_by_seat=account_by_seat,
                 player_by_seat=player_by_seat,
                 acting_seat=acting_seat,
-                main_card_id=main_card.id,
+                main_card_id=main_card.id if main_card else None,
                 old_card_id=old_card.id,
                 old_card_value=old_card.value,
                 main_card_source=main_card_source,
@@ -274,6 +283,72 @@ def replace(fixture: GameFixture, request_id: uuid.UUID, position: int = 0):
             fixture.game_session_id,
             request_id,
             position,
+        )
+
+
+def discard(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.discard_draw_pile_card_command(
+            session,
+            user,
+            fixture.game_session_id,
+            request_id,
+        )
+
+
+def get_decision_context(fixture: GameFixture, seat: int | None = None):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game.get_decision_context(
+            session,
+            user,
+            fixture.game_session_id,
+        )
+
+
+def draw_from_drawpile(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.draw_from_drawpile_command(
+            session,
+            user,
+            fixture.game_session_id,
+            request_id,
+        )
+
+
+def expire(fixture: GameFixture):
+    with Session(engine) as session:
+        return game.expire_game_turn(
+            session,
+            fixture.game_session_id,
         )
 
 
@@ -736,3 +811,547 @@ def test_partial_unique_index_rejects_second_active_turn():
                 )
             ).scalar_one()
             assert active_turn_count == 1
+
+
+def test_discard_draw_pile_main_card_schedules_next_turn():
+    with game_fixture(draw_pile_count=10) as fixture:
+        outcome = discard(fixture, uuid.uuid4())
+        assert outcome.status == "Accepted"
+        assert outcome.replayed is False
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[0].main_card_id == fixture.main_card_id
+            assert turns[1].state == "AwaitingAction"
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            old_card = session.get(GameCard, fixture.old_card_id)
+            assert main_card is not None
+            assert old_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.owner_game_player_id is None
+            assert main_card.face_up is True
+            assert main_card.position == 1
+            assert old_card.location == "Hand"
+            assert old_card.position == 0
+
+            viewer = session.get(
+                UserAccount,
+                fixture.account_by_seat[0],
+            )
+            assert viewer is not None
+            view = game.get_game_view(
+                session,
+                viewer,
+                fixture.game_session_id,
+            )
+            assert view.phase == "PlayerTurn"
+            assert view.discard_pile.top_card_value == 11
+
+
+def test_discard_rejects_non_draw_pile_source():
+    with game_fixture(main_card_source="DiscardPile") as fixture:
+        request_id = uuid.uuid4()
+        outcome = discard(fixture, request_id)
+        assert outcome.status == "Rejected"
+        assert outcome.reason == "INVALID_DISCARD_SOURCE"
+        assert outcome.replayed is False
+
+        replay = discard(fixture, request_id)
+        assert replay.status == "Rejected"
+        assert replay.reason == "INVALID_DISCARD_SOURCE"
+        assert replay.replayed is True
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 5
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "PendingAction"
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                )
+            ).scalars().all()
+            assert len(turns) == 1
+            assert turns[0].state == "AwaitingCardDecision"
+
+            request = session.execute(
+                select(GameCommandRequest).where(
+                    GameCommandRequest.game_session_id == fixture.game_session_id,
+                    GameCommandRequest.request_id == request_id,
+                )
+            ).scalar_one()
+            assert request.status == "Rejected"
+            assert request.result_payload == {
+                "reason": "INVALID_DISCARD_SOURCE"
+            }
+
+
+def test_discard_last_draw_pile_card_enters_settling():
+    with game_fixture(draw_pile_count=0) as fixture:
+        outcome = discard(fixture, uuid.uuid4())
+        assert outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Settling"
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.face_up is True
+
+            active_turn_count = session.execute(
+                select(func.count()).select_from(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn_count == 0
+
+
+def test_discard_same_request_replay_does_not_advance_twice():
+    with game_fixture(draw_pile_count=10) as fixture:
+        request_id = uuid.uuid4()
+        first = discard(fixture, request_id)
+        assert first.status == "Accepted"
+        assert first.replayed is False
+
+        second = discard(fixture, request_id)
+        assert second.status == "Accepted"
+        assert second.replayed is True
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                )
+            ).scalars().all()
+            assert len(turns) == 2
+
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            request_count = session.execute(
+                select(func.count()).select_from(GameCommandRequest).where(
+                    GameCommandRequest.game_session_id == fixture.game_session_id,
+                    GameCommandRequest.request_id == request_id,
+                )
+            ).scalar_one()
+            assert request_count == 1
+
+
+def test_concurrent_discard_has_single_winner():
+    with game_fixture(draw_pile_count=10) as fixture:
+        barrier = threading.Barrier(2)
+        results: list[tuple[str, str, str | None]] = []
+        errors: list[BaseException] = []
+
+        def worker(name: str, request_id: uuid.UUID) -> None:
+            try:
+                with Session(engine) as session:
+                    user = session.get(
+                        UserAccount,
+                        fixture.account_by_seat[fixture.acting_seat],
+                    )
+                    assert user is not None
+                    barrier.wait(timeout=10)
+                    outcome = game_command.discard_draw_pile_card_command(
+                        session,
+                        user,
+                        fixture.game_session_id,
+                        request_id,
+                    )
+                    results.append((name, outcome.status, outcome.reason))
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=("first", uuid.uuid4())),
+            threading.Thread(target=worker, args=("second", uuid.uuid4())),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        assert sorted(status for _, status, _ in results) == ["Accepted", "Rejected"]
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+            request_statuses = session.execute(
+                select(GameCommandRequest.status).where(
+                    GameCommandRequest.game_session_id == fixture.game_session_id,
+                )
+            ).scalars().all()
+            assert sorted(request_statuses) == ["Accepted", "Rejected"]
+
+
+def test_consecutive_turns_advance_across_players():
+    with game_fixture(
+        seats=(0, 1, 2),
+        acting_seat=0,
+        draw_pile_count=10,
+    ) as fixture:
+        assert discard(fixture, uuid.uuid4()).status == "Accepted"
+
+        draw_outcome = draw_from_drawpile(
+            fixture,
+            uuid.uuid4(),
+            seat=1,
+        )
+        assert draw_outcome.draw_pile_result.value == 4
+
+        assert discard(fixture, uuid.uuid4(), seat=1).status == "Accepted"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+            assert game_session.state_revision == 8
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert [turn.turn_number for turn in turns] == [1, 2, 3]
+            assert [turn.state for turn in turns] == [
+                "Completed",
+                "Completed",
+                "AwaitingAction",
+            ]
+            assert turns[2].game_player_id == fixture.player_by_seat[2]
+
+            active_turn_count = session.execute(
+                select(func.count()).select_from(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn_count == 1
+
+
+@pytest.mark.parametrize(
+    "draw_pile_count,expected_actions",
+    [
+        (2, ["DrawFromDrawPile", "TakeFromDiscardPile"]),
+        (0, ["TakeFromDiscardPile"]),
+    ],
+)
+def test_decision_context_awaiting_action(
+    draw_pile_count,
+    expected_actions,
+):
+    with game_fixture(
+        turn_state="AwaitingAction",
+        draw_pile_count=draw_pile_count,
+    ) as fixture:
+        context = get_decision_context(fixture)
+
+        assert context.decision_type == "ChooseAction"
+        assert context.main_card is None
+        assert context.legal_actions == expected_actions
+        assert context.replace_targets == []
+        assert context.turn_number == 1
+        assert context.round_number == 1
+        assert context.account_id == fixture.account_by_seat[fixture.acting_seat]
+        assert context.deadline_at > context.server_time
+        assert context.state_revision == 5
+
+
+def test_decision_context_draw_pile_hides_main_card_value():
+    with game_fixture() as fixture:
+        context = get_decision_context(fixture)
+
+        assert context.decision_type == "HandleMainCard"
+        assert context.legal_actions == [
+            "DiscardDrawPileCard",
+            "SingleCardReplace",
+        ]
+        assert context.main_card is not None
+        main_card_data = context.main_card.model_dump()
+        assert main_card_data == {"source": "DrawPile"}
+        assert "value" not in main_card_data
+
+        assert len(context.replace_targets) == 4
+        for target in context.replace_targets:
+            target_data = target.model_dump()
+            assert set(target_data) == {
+                "owner_account_id",
+                "position",
+                "face_up",
+            }
+            assert "value" not in target_data
+            assert (
+                target.owner_account_id
+                == fixture.account_by_seat[fixture.acting_seat]
+            )
+            assert target.face_up is False
+        assert [
+            target.position for target in context.replace_targets
+        ] == [0, 1, 2, 3]
+
+
+def test_decision_context_discard_pile_exposes_public_value():
+    with game_fixture(main_card_source="DiscardPile") as fixture:
+        context = get_decision_context(fixture)
+
+        assert context.decision_type == "HandleMainCard"
+        assert context.legal_actions == ["SingleCardReplace"]
+        assert context.main_card is not None
+        assert context.main_card.model_dump() == {
+            "source": "DiscardPile",
+            "value": 11,
+        }
+
+
+def test_decision_context_rejects_non_actor():
+    with game_fixture(seats=(0, 1)) as fixture:
+        with pytest.raises(exceptions.RequesterWrongException):
+            get_decision_context(fixture, seat=1)
+
+
+def test_decision_context_rejects_expired_turn():
+    with game_fixture(
+        deadline_offset=timedelta(seconds=-1),
+    ) as fixture:
+        with pytest.raises(exceptions.GameTurnTimeoutException):
+            get_decision_context(fixture)
+
+
+def test_timeout_awaiting_action_draws_and_discards():
+    with game_fixture(
+        turn_state="AwaitingAction",
+        draw_pile_count=2,
+        deadline_offset=timedelta(seconds=-1),
+    ) as fixture:
+        with Session(engine) as session:
+            drawn_card_id = session.execute(
+                select(GameCard.id).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.location == "DrawPile",
+                ).order_by(GameCard.position).limit(1)
+            ).scalar_one()
+
+            result = game.expire_game_turn(
+                session,
+                fixture.game_session_id,
+            )
+            assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[0].main_card_id == drawn_card_id
+            assert turns[0].main_card_source == "DrawPile"
+            assert turns[1].state == "AwaitingAction"
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
+
+            drawn_card = session.get(GameCard, drawn_card_id)
+            assert drawn_card is not None
+            assert drawn_card.location == "DiscardPile"
+            assert drawn_card.face_up is True
+            assert drawn_card.position == 1
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 1
+
+
+def test_timeout_awaiting_draw_pile_decision_discards_main_card():
+    with game_fixture(
+        deadline_offset=timedelta(seconds=-1),
+    ) as fixture:
+        result = expire(fixture)
+        assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            old_card = session.get(GameCard, fixture.old_card_id)
+            assert main_card is not None
+            assert old_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.face_up is True
+            assert main_card.position == 1
+            assert old_card.location == "Hand"
+            assert old_card.position == 0
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+
+def test_timeout_awaiting_discard_pile_decision_replaces_leftmost():
+    with game_fixture(
+        main_card_source="DiscardPile",
+        deadline_offset=timedelta(seconds=-1),
+    ) as fixture:
+        result = expire(fixture)
+        assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            old_card = session.get(GameCard, fixture.old_card_id)
+            assert main_card is not None
+            assert old_card is not None
+            assert main_card.location == "Hand"
+            assert (
+                main_card.owner_game_player_id
+                == fixture.player_by_seat[fixture.acting_seat]
+            )
+            assert main_card.face_up is True
+            assert main_card.position == 0
+            assert old_card.location == "DiscardPile"
+            assert old_card.face_up is True
+            assert old_card.position == 1
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+
+def test_timeout_not_due_leaves_turn_unchanged():
+    with game_fixture() as fixture:
+        result = expire(fixture)
+        assert result.status == "NotDue"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 5
+
+            assert fixture.main_card_id is not None
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "PendingAction"
+
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingCardDecision"
+
+            turn_count = session.execute(
+                select(func.count()).select_from(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                )
+            ).scalar_one()
+            assert turn_count == 1
+
+
+def test_timeout_not_applicable_after_round_left_playing():
+    with game_fixture(draw_pile_count=0) as fixture:
+        assert discard(fixture, uuid.uuid4()).status == "Accepted"
+
+        result = expire(fixture)
+        assert result.status == "NotApplicable"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Settling"

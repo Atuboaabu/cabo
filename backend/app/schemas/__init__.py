@@ -9,7 +9,11 @@ from .game import (GameStartResponse, InitialPeekResult,
                    GamePlayerView, DrawPileView, DiscardPileView,
                    ActiveTurnView, GameView, DrawPilePrivateView,
                    InitialPeekCardView, InitialPeekPrivateView,
-                   TakeFromDiscardPileResult,)
+                   TakeFromDiscardPileResult, DecisionTargetView,
+                   DrawPileMainCardDecisionView,
+                   DiscardPileMainCardDecisionView,
+                   MainCardDecisionView, DecisionContextView,
+                   GameTurnTimeoutResult,)
 from .game_command import (InitialPeekCommandPayload, InitialPeekCommandOutcome,
                            InitialPeekCommandRequest, InitialPeekCompleteCommandOutcome,
                            InitialPeekCompleteCommandRequest,
@@ -19,4 +23,6 @@ from .game_command import (InitialPeekCommandPayload, InitialPeekCommandOutcome,
                            TakeFromDiscardPileCommandRequest,
                            SingleCardReplaceCommandPayload,
                            SingleCardReplaceCommandOutcome,
-                           SingleCardReplaceCommandRequest,)
+                           SingleCardReplaceCommandRequest,
+                           DiscardDrawPileCardCommandOutcome,
+                           DiscardDrawPileCardCommandRequest,)
