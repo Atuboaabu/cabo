@@ -95,13 +95,14 @@ test('login is not a bypass for pending email verification',async()=>{
  assert.equal(mock.snapshot().account.verified,true);
 });
 
-test('login UI offers registration and recovery only; other auth screens return to login',async()=>{
+test('login UI offers registration only; unsupported recovery screens are absent',async()=>{
  const {readFileSync}=await import('node:fs');
  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
- assert.match(app,/\[\['register','注册账号'\],\['forgot','忘记密码？'\]\]/);
+ assert.match(app,/\[\['register','注册账号'\]\]/);
  assert.match(app,/\[\['login','返回登录'\]\]/);
  assert.match(app,/name="nickname" required/);
  assert.match(app,/api\.register\(\{nickname:data\.nickname/);
+ assert.doesNotMatch(app,/forgot|requestRecovery|resetPassword|requestVerification/);
 });
 
 test('registration password confirmation must match and never gets sent as credentials', async()=>{
@@ -126,8 +127,8 @@ test('registration shows concise verification label without repeated demo guidan
  assert.doesNotMatch(app,/<label for="registration-code">邮箱数字验证码<\/label>/);
  assert.doesNotMatch(app,/当前 Mock 无法真正发送邮件或注册账号/);
  assert.match(app,/data-action="requestRegistrationCode"/);
- assert.match(app,/进入本地 Mock 演示/);
- assert.match(app,/MOCK · 受限演示/);
+ assert.doesNotMatch(app,/进入本地 Mock 演示/);
+ assert.doesNotMatch(app,/MOCK · 受限演示/);
 });
 
 test('AUTH-18-R1: registration name is required and demo collisions never create an account', async()=>{
@@ -186,9 +187,10 @@ test('AUTH-18-R1: UI and README contain no duplicate-name or unverified-play cla
  const readme=readFileSync(new URL('../README.md',import.meta.url),'utf8');
  const mock=readFileSync(new URL('../src/mock.js',import.meta.url),'utf8');
  assert.match(app,/<label>昵称<input type="text" name="nickname" required/);
- assert.match(app,/新名称必须全局唯一/);
- assert.match(app,/未验证（需完成验证）/);
+ assert.doesNotMatch(app,/新名称必须全局唯一/);
+ assert.doesNotMatch(app,/未验证（需完成验证）/);
  assert.doesNotMatch(app,/未验证（仍可参与游戏）/);
+ assert.doesNotMatch(app,/进入本地 Mock 演示|MOCK · 受限演示/);
  assert.doesNotMatch(mock,/重名合法/);
  assert.doesNotMatch(readme,/non-unique display label/);
  assert.match(readme,/AUTH-18-R1/);

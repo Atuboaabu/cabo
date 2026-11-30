@@ -58,15 +58,14 @@ test('API base URL is configurable and excludes credentials / unsafe schemes',()
   assert.throws(()=>getAuthApiBaseUrl({CABO_API_BASE_URL:value}));
  }
 });
-test('app keeps Mock demo separate from real registration and shows return to login',()=>{
+test('app uses real registration and exposes no Mock demo entry',()=>{
  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
  assert.match(app,/api\.requestRegistrationCode\(email\.value\)/);
  assert.match(app,/api\.register\(\{nickname:data\.nickname/);
  assert.match(app,/authMode='registered'/);
  assert.match(app,/账号已创建，请返回登录页面/);
- assert.match(app,/进入本地 Mock 演示/);
- assert.doesNotMatch(app,/gateway\.send\('register'/);
- assert.doesNotMatch(app,/gateway\.send\('requestRegistrationCode'/);
+ assert.doesNotMatch(app,/进入本地 Mock 演示/);
+ assert.doesNotMatch(app,/gateway/);
 });
 
 test('registered email reports explicit already-registered message',async()=>{
@@ -137,14 +136,12 @@ test('session calls handle missing error code, network outage, invalid public re
  const invalid=createAuthApi({fetchImpl:async()=>response(200,{id:'id',token:'should-not-leak'})});
  await assert.rejects(invalid.getMe(),error=>error.code==='INVALID_RESPONSE');
 });
-test('UI keeps real identity separate from Mock Gateway, and supports restoration',()=>{
+test('UI restores the real cookie session and exposes no local demo identity',()=>{
  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
  assert.match(app,/realAuthState='checking'/);
  assert.match(app,/await createAuthApi\(\)\.getMe\(\)/);
  assert.match(app,/await createAuthApi\(\)\.login\(\{email:data\.email,password:data\.password\}\)/);
  assert.match(app,/await createAuthApi\(\)\.logout\(\)/);
- assert.match(app,/游戏功能尚未连接服务器/);
- assert.match(app,/Mock 演示使用独立的本地演示身份/);
- assert.doesNotMatch(app,/gateway\.send\('login'/);
- assert.doesNotMatch(app,/gateway\.account\s*=/);
+ assert.doesNotMatch(app,/Mock 演示使用独立的本地演示身份/);
+ assert.doesNotMatch(app,/gateway/);
 });

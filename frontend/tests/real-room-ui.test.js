@@ -60,7 +60,7 @@ test('real account Create calls POST then authoritative GET before rendering mem
  await flush();
  assert.match(ui.root.innerHTML,/创建房间/);
  assert.match(ui.root.innerHTML,/六位房间码/);
- assert.match(ui.root.innerHTML,/进入本地 Mock 演示/);
+ assert.doesNotMatch(ui.root.innerHTML,/进入本地 Mock 演示|MOCK · 受限演示/);
  assert.doesNotMatch(ui.root.innerHTML,/Bob/);
  await ui.rooms.createRoom();
  assert.deepEqual(calls,['create','get:'+id]);

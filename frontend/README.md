@@ -1,4 +1,4 @@
-# CABO frontend · constrained Mock
+# CABO frontend
 
 This directory is a standalone **dependency-free vanilla ES modules** frontend; there was no existing frontend in `main` when work began. No backend, database, frozen documents or root files are modified.
 
@@ -14,44 +14,38 @@ npm run build
 
 The dev command uses a dependency-free Node HTTP server (Node.js 20+ required for separate Set-Cookie forwarding) with a **development-only same-origin proxy** for explicitly allowlisted real auth endpoints. By default it forwards them to FastAPI at `http://localhost:8000`, avoiding browser CORS failures on `localhost:5173`. `npm run build` emits `dist/` without installing packages.
 
-## Adapter boundary
+## Backend boundary
 
-`src/adapter.js` is an internal, provisional presentation adapter and **not** a FastAPI contract. `src/mock.js` supplies its UI-facing projection (`snapshot`) and command results (`send`). Replace the gateway with a real, authenticated adapter once owner-defined HTTP/WebSocket interfaces exist. The real adapter must provide authoritative Room and Player views, decision context, private grants and absolute deadlines, immutable request results, view semantic versions and reliable resync on event gaps.
+The app uses the real FastAPI Auth, Room and Game APIs plus room/game WebSockets. `src/auth-api.js`, `src/room-api.js`, `src/game-api.js` and the two socket clients own all authoritative requests. The server remains the source of truth for identity, room membership, hidden information and game transitions.
 
-Mock modes are explicitly constrained: **registration, verification-code sending, login, session restore and logout use the real FastAPI API client**, an **independent demo-only entry** creates a local fixture rather than registering or logging in, real password recovery/email verification/changes/deletion never succeed, no cross-tab/cross-device server coordination is claimed, no remote players actually act, hidden-hand equality and multi-card Replace are never guessed, Peek/Spy/Swap target authorization is rejected, score summaries are illustrative. Single-card Replace uses illustrative public discard values, not a true deck engine. A received accepted Mock outcome does **not** indicate a real FastAPI operation succeeded.
-
-Use Alt+Shift+M in the app for a takeover demo; reopening/reclaiming is available through adapter command. Programmatic `gateway.send('disconnect'/'reconnect'/'expireSession'/'takeover'/'reclaim')` enables isolated scenario tests. No secrets are persisted to LocalStorage.
-
-## Contract caveats
-
-This UI never represents a complete implementation of Phase 4 game rules, authoritative timeout defaults, multi-account room management, authentication or security. Those flows require a backend rather than being faked by a browser-only Mock. The fixed mock game clock is local for demo only; a future adapter must use server-provided absolute deadlines.
+`src/mock.js` and `src/adapter.js` remain in the repository for isolated legacy unit tests, but `src/app.js` no longer imports them. There is no local demo entry, demo account, demo room, demo game or QA takeover strip in the product UI. No secrets are persisted to LocalStorage.
 
 ## Registration email-code contract (AUTH-5-R1)
 
 Registration now displays the required globally unique registration/display name, email, password, numeric email verification code, a send/resend action and the final register action. The real backend must validate an ephemeral registration verification context (normalized email, purpose, expiry, replacement of previous codes, one-time consumption, abuse controls) and atomically enforce email uniqueness when completing registration; success creates a **Verified** account but does not automatically grant Room identity. The documents intentionally do not specify a fixed number of digits, cooldown duration, endpoint path or error-code schema.
 
-The real registration form now calls FastAPI directly via `src/auth-api.js`, while `MockGateway` continues to reject its legacy registration commands. HTTP 202 means the code request was accepted; HTTP 201 with the public Account response means the account was created. The form then displays **注册成功 → 返回登录**; it does not invent an authenticated Session or enter a game Room. The independent **进入本地 Mock 演示** button activates an explicitly labeled fixture for other UI scenarios without claiming registration, email ownership or true authentication.
+The registration form calls FastAPI directly via `src/auth-api.js`. HTTP 202 means the code request was accepted; HTTP 201 with the public Account response means the account was created. The form then displays **注册成功 → 返回登录**; it does not invent an authenticated Session or enter a game Room.
 
 ## Authentication screen navigation and nickname
 
-- Login shows only **注册账号** and **忘记密码？** navigation links; other authentication forms return to login.
+- Login shows **注册账号**; registration shows **返回登录**. Password recovery is not exposed because the backend does not implement it.
 - Registration collects a required **注册名（游戏展示名）** alongside email, password and numeric email code. The provisional frontend adapter still calls the payload field `nickname`; this is **not a ratified FastAPI field name**.
-- The registration name **is the account's game display name** and must be **globally unique across all current accounts**, both at registration and when changing it. It is not an Account ID, Room Member ID, login credential or authorization token. The server defines the canonical comparison and enforces uniqueness atomically with its PostgreSQL constraint, including concurrent registration and rename. Registration remains unavailable in Mock mode until real email proof and atomic Verified-account creation exist.
+- The registration name **is the account's game display name** and must be **globally unique across all current accounts**. It is not an Account ID, Room Member ID, login credential or authorization token. The server defines the canonical comparison and enforces uniqueness atomically with its PostgreSQL constraint, including concurrent registration and rename.
 
 ## Password confirmation (registration only)
 
-Registration includes a required `确认密码` input. The frontend compares it with the password and blocks registration submission on a mismatch, showing native form validation feedback. It clears the validation error when either password field changes. The confirmation is **not** included in the adapter request, nor retained by Mock. Server-side password policy, account creation and verification of the registration email code remain solely backend responsibilities.
+Registration includes a required `确认密码` input. The frontend compares it with the password and blocks registration submission on a mismatch, showing native form validation feedback. It clears the validation error when either password field changes. The confirmation is **not** included in the request. Server-side password policy, account creation and verification of the registration email code remain solely backend responsibilities.
 
 ## AUTH-18-R1 · global registration/display-name uniqueness
 
 - `注册名` and `游戏展示名` are one account attribute; they cannot be duplicated across registered accounts under the backend's defined canonical comparison rule. Renaming is allowed outside Playing only when the new name remains globally unique at the **authoritative commit**.
 - A client-side free/occupied indicator is never sufficient: another account may register or rename concurrently. The backend must perform the final uniqueness check (including race cases) and reject conflicting requests without changing the original name, Account ID, Room Member, game participant or results.
-- **Constrained Mock interactions**: the names `小林`, `阿南` and `晚风` are *known demo fixtures*, so a registration intent or rename using one returns `DEMO_NAME_CONFLICT`. This is **not** a backend name availability query or a global unique-name decision. Other valid registration intents and rename attempts return `MOCK_LIMIT` rather than falsely passing unique-name checks. An empty name returns `INVALID_INPUT`; changing to the current name returns `UNCHANGED`; changes while Playing return `PLAYING_LOCK`. Failed changes keep the original name and identities intact.
+- The browser never claims to know whether a name is free. The backend performs the final uniqueness check and rejects conflicts atomically without changing the original name, Account ID, Room Member, game participant or results.
 - Successful registration in the real flow requires a verified email plus the server's global email and display-name uniqueness checks. Pending or unverified new registrations do **not** create an Account or gain Room/Game privileges. The account settings UI no longer claims unverified email can participate.
 
 ## Real FastAPI registration integration
 
-Registration, login, session restore and logout use **real HTTP calls**, not MockGateway. Rooms, game actions and connection takeover remain a strictly separate Mock demonstration until real Room/Game APIs are implemented.
+Registration, login, session restore, logout, Room operations, Game commands and realtime notifications all use the real FastAPI backend.
 
 ### API base URL configuration
 
@@ -70,7 +64,7 @@ Place this in your deployment-specific `frontend/index.html` before the existing
 - **Register**: `POST /auth/register` with `{"username":"Alice","email":"alice@example.com","password":"...","verification_code":"012345"}`; only HTTP **201** with the public Account fields is accepted.
 - Existing UI `nickname → username` and `code → verification_code` mapping is kept inside `src/auth-api.js`. Password confirmation is checked in UI but **not transmitted**.
 - The Auth client maps backend codes `USERNAME_TAKEN`, `EMAIL_ALREADY_REGISTERED`, `VERIFICATION_CODE_RATE_LIMIT`, `EMAIL_SEND_ERROR`, `INVALID_VERIFICATION_CODE`, `INVALID_USERNAME` and `INVALID_EMAIL_ADDRESS` to readable messages, with fallback HTTP 400/409/422/429/5xx handling. No raw backend error detail, password, or verification code is logged or persisted.
-- A 201 response renders a separate success state and a **返回登录** action. Real login and Cookie Session restoration are now implemented independently; the separate Mock demo entry continues to function.
+- A 201 response renders a separate success state and a **返回登录** action. Real login and Cookie Session restoration are implemented independently.
 
 ### Local integration
 
@@ -90,7 +84,7 @@ The `确认密码` field checks against `密码` **as the user types**. Mismatch
 
 ## More visible registration feedback
 
-The registration form now uses themed inline feedback close to the relevant field, without changing the CABO table/ parchment design: muted gold for requests in progress, dark green for accepted code requests and successful registration, and warm burgundy for errors such as `EMAIL_ALREADY_REGISTERED`, name conflicts, invalid codes or rate limiting. A password confirmation mismatch is also emphasized on the field border. Errors use an accessible alert role; informational and success states use polite status announcements. The resend countdown button stays legible while disabled. The Mock status notice follows the same restrained success/error colors but remains separate from real registration requests. All backend result/authorization semantics are unchanged.
+The registration form uses themed inline feedback close to the relevant field: muted gold for requests in progress, dark green for accepted code requests and successful registration, and warm burgundy for errors such as `EMAIL_ALREADY_REGISTERED`, name conflicts, invalid codes or rate limiting. A password confirmation mismatch is also emphasized on the field border. Errors use an accessible alert role; informational and success states use polite status announcements. The resend countdown button stays legible while disabled. All backend result/authorization semantics are unchanged.
 
 ## Signup label and confirmation warning
 
@@ -101,8 +95,8 @@ The signup field is now simply labeled **昵称** with the placeholder **设置�
 - `src/auth-api.js` adds `login({email,password})` (POST `/auth/login`, 200), `getMe()` (GET `/auth/me`, 200), and `logout()` (POST `/auth/logout`, 204). All three use `credentials:'include'` so the browser, not JavaScript, handles HttpOnly `session_token` cookies. Existing registration calls and their error handling remain intact.
 - On boot the UI shows **正在检查登录状态** until GET `/auth/me` resolves. HTTP 200 restores the public account (username/email); HTTP 401 shows the real login form. Network/5xx shows **认证服务暂不可用** with a retry action, not a false logout. No account or token is stored in localStorage.
 - Real login errors are surfaced alongside the login form without clearing its email field: `INVALID_CREDENTIALS` / 401, `INVALID_COOKIE` / 401, `TOO_MANY_REQUESTS` / 429, untrusted Origin / 403, 5xx and network failures. Login submits are deduplicated while pending.
-- Authenticated UI displays only the public real account fields and **游戏功能尚未连接服务器**. It deliberately grants **no** Mock Room/Game authority. **进入本地 Mock 演示** remains an independent, explicitly labeled fixture; entering it does not place the real account into MockGateway.
-- Real logout uses POST `/auth/logout`. A 204 or expired-session 401 clears local public-account UI state; network/5xx retains the local state and warns that server revocation is unconfirmed. Mock demo logout is unaffected.
+- Authenticated UI displays only the public real account fields and the authoritative Room state returned by the backend. There is no local demo identity or fallback room.
+- Real logout uses POST `/auth/logout`. A 204 or expired-session 401 clears local public-account UI state; network/5xx retains the local state and warns that server revocation is unconfirmed.
 - The frontend dev server at `http://localhost:5173` proxies only POST `/auth/verification-codes`, POST `/auth/register`, POST `/auth/login`, GET `/auth/me`, POST `/auth/logout`, and optional POST `/auth/refresh` to the configured FastAPI origin (`http://localhost:8000` by default). It passes browser `Cookie` and the **actual** browser `Origin` on POST requests (never fabricates an Origin), forwards separate `Set-Cookie` values as multiple headers, and preserves backend statuses/errors. It never logs credentials. Production must provide an equivalent trusted-origin/CORS/proxy configuration.
 - FastAPI's configured `allowed_origins` must include the real browser origin (normally `http://localhost:5173` for this proxy). For production use HTTPS; during local development, verify the browser accepts the backend's `Secure` cookie setting over `localhost`, or use an explicit development-only server configuration. Browser devtools may display HttpOnly attributes, but application JavaScript must never read them.
 
@@ -113,13 +107,12 @@ The signup field is now simply labeled **昵称** with the placeholder **设置�
 3. Inspect the browser Network/Application panels: POST `/auth/login` should return 200 with an HttpOnly `session_token` cookie; do not copy its value. Reload and verify GET `/auth/me` returns 200 and the account is restored.
 4. Try an incorrect password (401 / `INVALID_CREDENTIALS`), repeated attempts (429 / `TOO_MANY_REQUESTS`), and an expired/invalid session (401 / `INVALID_COOKIE`), confirming meaningful errors.
 5. Click **退出登录**. POST `/auth/logout` should return 204 and clear the cookie; subsequent GET `/auth/me` should return 401. Simulate a network failure during logout and verify the UI does **not** falsely claim server-side revocation.
-6. Independently click **进入本地 Mock 演示** and verify it continues to use a synthetic identity, not the real account.
 
 Run `npm run check && npm test && npm run build` for frontend-only checks. Automated tests include isolated HTTP client semantics and a local fake-FastAPI proxy test; they cannot prove a production Cookie/Secure/Origin configuration without a real browser and backend.
 
 ## Phase 6-6-A · Real Room HTTP client
 
-`src/room-api.js` exposes `createRoomApi({baseUrl?,fetchImpl?})`. It reuses the existing `getAuthApiBaseUrl()` configuration and browser-owned HttpOnly Session cookies (`credentials: 'include'`), and is now used by the **separate real Room interface** in `app.js` (Phase 6-6-B). The original Room/Game Mock interface remains an independent local demonstration. No real Account is assigned to a Mock player.
+`src/room-api.js` exposes `createRoomApi({baseUrl?,fetchImpl?})`. It reuses the existing `getAuthApiBaseUrl()` configuration and browser-owned HttpOnly Session cookies (`credentials: 'include'`), and is used by the real Room interface in `app.js`.
 
 | Client method | HTTP method / path | Expected |
 | --- | --- | --- |
@@ -151,13 +144,13 @@ The browser must already have a valid Auth Session, and FastAPI must trust the r
 
 After real FastAPI authentication, the account page now offers **创建房间** and a **six-character room code** Join form. The frontend normalizes the code to uppercase before `joinRoom(roomCode)`; it accepts only the backend's alphabet `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. Successful Create (201) / Join (200) returns a server-issued Room ID, which is then passed to `getRoom(id)`. Only a successful authoritative GET displays Room members. A pending or failed GET never invents a host, seat or Ready flag.
 
-The real Room view displays the returned code, state, host account ID, member count, and all member usernames, **server-supplied** `seat_index`, `is_host` and `is_ready`, sorted by `seat_index`. The "你" marker compares `member.account_id` with the authenticated `realAccount.id`; it never substitutes `demo-me`. **刷新房间** performs an explicit GET; Phase 6-7-C1 also enables WebSocket-triggered authoritative GETs. There is no automatic polling.
+The real Room view displays the returned code, state, host account ID, member count, and all member usernames, **server-supplied** `seat_index`, `is_host` and `is_ready`, sorted by `seat_index`. The "你" marker compares `member.account_id` with the authenticated `realAccount.id`. **刷新房间** performs an explicit GET; WebSocket notifications also trigger authoritative GETs. There is no automatic polling.
 
 **Room navigation recovery:** the only persisted value is `sessionStorage['cabo.lastRealRoomId']`, a non-authoritative UUID locator. After `GET /auth/me` returns 200, the frontend reads this UUID and re-checks access using `GET /rooms/{id}` before displaying members. When GET returns 403 or 404 it clears that UUID and returns to the Create/Join entrance. A network error or 5xx retains the UUID for manual refresh and does not imply the Room was deleted; a previously visible Room View is marked stale. Confirmed logout (204 or expired session 401) clears the locator and in-memory Room state. Pending responses are invalidated on reset, so a late GET or Create response cannot restore state after logout. SessionStorage may be disabled: in that case Create/Join still works within the current page but navigation will not survive a reload.
 
 For a Create/Join network failure (`RoomApiError.outcomeUnknown`) the UI **never retries a write automatically** or invents a Room ID. It disables repeated Create/Join and explicitly warns that the operation might have committed. It provides **重新验证登录状态**, but this is not a Room discovery endpoint: without a Room ID in the response and without a backend "my room" query, an indeterminate Create cannot be reliably located. When the server returned a Room ID but the subsequent GET failed, the UUID remains available and the user can retry the read-only GET. A Room GET 401 triggers a separate `/auth/me` revalidation instead of trusting the old Room display.
 
-**Phase 6-6-B originally included only read-only Room operations**; Phase 6-6-C (below) subsequently added Ready, Leave, Kick and Disband. Start Game and gameplay remain unimplemented; notification-only WebSocket support was added in Phase 6-7-C1. The original `MockGateway` and its demo interface have not been modified, and real accounts never enter Mock rooms.
+Room operations include Create, Join, Ready, Leave, Kick, Disband and Start. Gameplay and realtime notifications are implemented through the real APIs and WebSocket clients.
 
 ### Manual two-account acceptance
 
@@ -165,7 +158,7 @@ For a Create/Join network failure (`RoomApiError.outcomeUnknown`) the UI **never
 2. Account A: click **创建房间**; verify POST `/rooms` returns 201 followed by GET `/rooms/{id}` 200. Copy the displayed six-character `room_code`.
 3. Account B: enter that code (lowercase is accepted) and click **加入房间**. Verify POST `/rooms/join` 200 followed by GET 200. Both accounts click **刷新房间** to see both authoritative members.
 4. Reload both tabs. Check that `/auth/me` restores each real identity and that `/rooms/{id}` revalidates membership from the stored UUID locator; verify Member/Host/Ready fields.
-5. Test invalid code, 403/404 (navigation cleared), 409, 422, 5xx and network disruption (navigation retained or write uncertain as applicable). Confirm the independent **进入本地 Mock 演示** button does not transfer the real account to the demo game.
+5. Test invalid code, 403/404 (navigation cleared), 409, 422, 5xx and network disruption (navigation retained or write uncertain as applicable).
 6. From the real account UI, log out and confirm the Room UUID locator is removed. Verify a delayed response cannot recreate the logged-out Room view.
 
 Run `cd frontend && npm run check && npm test && npm run build`. Automated tests simulate the state and API but cannot replace real two-account browser and database integration.
@@ -181,7 +174,7 @@ The authenticated Room UI now exposes **Ready / Unready** to a *non-Host member*
 
 While a write or follow-up GET is pending, all Lobby mutation controls are disabled; there is one operation at a time. A successful Ready/Kick write followed by GET failure is reported as **「操作可能已完成，但暂时无法确认最新房间状态，请刷新房间。」** and marks the old view stale, blocking further writes until an authoritative GET succeeds. Network failure/5xx during a write also retains the Room UUID and marks the result unknown; the UI never auto-retries. GET 403/404 revokes invalid navigation, 401 triggers a separate authentication recheck, and confirmed real logout invalidates late Room responses. Error feedback does not display cookies, token values or backend exception internals.
 
-No real Game Start, Ready-to-Start action, automatic polling or gameplay is included. Phase 6-7-C1 adds notification-only Room WebSockets. MockGateway, Auth API protocol, database and FastAPI are unchanged.
+No automatic polling is used; Room WebSockets carry notifications only and authoritative state always comes from HTTP. Auth API protocol, database and FastAPI contracts are unchanged by the frontend.
 
 ### Phase 6-6-C manual integration
 
@@ -195,9 +188,9 @@ See [ROOM_INTEGRATION_ACCEPTANCE.md](./ROOM_INTEGRATION_ACCEPTANCE.md) for the *
 
 After a real Account has received a successful, authoritative `GET /rooms/{room_id}` (following Create, Join, restore, or manual Refresh), the frontend opens one WebSocket to `/ws/rooms/{room_id}`. The backend authenticates the WebSocket handshake with the **browser-owned HttpOnly session cookie** and validates the browser's real `Origin`. The frontend never reads or forwards the session token itself.
 
-The socket carries **notifications, not Room state**. Only valid JSON `{"type":"room.changed","room_id":"<current room UUID>"}` triggers an additional `getRoom(roomId)`; that GET alone replaces the displayed authoritative Room View. Invalid JSON, other event types, and stale/other-room IDs are ignored. Notifications that arrive while a Room HTTP operation is pending are coalesced into at most one additional GET after the pending operation completes. A **server-initiated WebSocket close**, including the backend's code 1008 on Kick, Host Leave or Disband, also queues one authoritative GET before deciding whether Room access still exists. If GET returns 403/404, the stale Room locator and Room View are removed and the entrance explains that Room access ended; if GET returns 200 the Room remains visible. A normal network disconnect is not itself evidence of Kick. Client-initiated close (Leave, logout, Mock switch, Room switch) never triggers this verification. A close during an in-flight GET defers verification and prevents its older response from replacing Room state. Phase 6-7-C2 adds **GET-authorized, bounded-backoff automatic reconnection** after network disconnects. No heartbeat or periodic polling is used. WebSocket-triggered GET requests are **silent**: no temporary loading status, toast, stale banner or full-page redraw; only a genuinely changed Room section is updated once. An unchanged view produces no UI update. Transient background GET failures retain the last view without flashing an error; manual **刷新房间** remains available and surfaces failures normally. Authorization loss (401/403/404) is still handled immediately. The **刷新房间** button also remains available if a notification is missed or the socket closes.
+The socket carries **notifications, not Room state**. Only valid JSON `{"type":"room.changed","room_id":"<current room UUID>"}` triggers an additional `getRoom(roomId)`; that GET alone replaces the displayed authoritative Room View. Invalid JSON, other event types, and stale/other-room IDs are ignored. Notifications that arrive while a Room HTTP operation is pending are coalesced into at most one additional GET after the pending operation completes. A **server-initiated WebSocket close**, including the backend's code 1008 on Kick, Host Leave or Disband, also queues one authoritative GET before deciding whether Room access still exists. If GET returns 403/404, the stale Room locator and Room View are removed and the entrance explains that Room access ended; if GET returns 200 the Room remains visible. A normal network disconnect is not itself evidence of Kick. Client-initiated close (Leave, logout, account switch, Room switch) never triggers this verification. A close during an in-flight GET defers verification and prevents its older response from replacing Room state. Phase 6-7-C2 adds **GET-authorized, bounded-backoff automatic reconnection** after network disconnects. No heartbeat or periodic polling is used. WebSocket-triggered GET requests are **silent**: no temporary loading status, toast, stale banner or full-page redraw; only a genuinely changed Room section is updated once. An unchanged view produces no UI update. Transient background GET failures retain the last view without flashing an error; manual **刷新房间** remains available and surfaces failures normally. Authorization loss (401/403/404) is still handled immediately. The **刷新房间** button also remains available if a notification is missed or the socket closes.
 
-Only one socket per verified real Room is maintained. Confirmed Leave/Disband, revoked Room access (GET 403/404), real logout, account switching, a changed Room ID, page unload and switching to local Mock demonstration close the old socket. Late events and late HTTP results are ignored after Room reset or switching; MockGateway and gameplay remain independent.
+Only one socket per verified real Room is maintained. Confirmed Leave/Disband, revoked Room access (GET 403/404), real logout, account switching, a changed Room ID and page unload close the old socket. Late events and late HTTP results are ignored after Room reset or switching.
 
 **Development origin:** `npm run dev` serves HTTP requests on `http://localhost:5173` through the existing Node HTTP proxy but does **not** implement a WebSocket Upgrade proxy. It injects `window.CABO_ROOM_WS_BASE_URL` from the configured `CABO_BACKEND_URL` (default `http://localhost:8000`) into the page, so browser WebSockets connect **directly to FastAPI** while HTTP Room API calls continue through the same-origin frontend proxy. Production without this development injection defaults WebSocket origin to the configured `window.CABO_API_BASE_URL`. The URL helper chooses `ws:` or `wss:` from page/API security context and never hardcodes a hostname. Backend `allowed_origins` must trust the actual browser origin (`http://localhost:5173` for development), and the browser must send the cookie to FastAPI's host. Keep the hostname consistent (`localhost` vs `127.0.0.1`), and use HTTPS/WSS in production.
 
@@ -209,7 +202,7 @@ Only one socket per verified real Room is maintained. Confirmed Leave/Disband, r
 4. Bob toggles Ready/Unready; verify Alice's view updates on notifications/GET. Kick Bob as Alice; Bob's next GET must reject access and clear navigation. Note: the backend may close a kicked user's socket before sending a further notification, so also verify Bob's manual Refresh fallback.
 5. Independently verify guest Leave and Host Disband/Leave close the affected sockets and that remaining members update after server notifications where delivered.
 6. Refresh a browser page with a stored Room ID: after `GET /auth/me` and a successful `GET /rooms/{id}`, a new socket should be established exactly once. A 403/404 must not reconnect it.
-7. Switch to **进入本地 Mock 演示**: the real socket must close and no Mock actions should trigger real Room GETs. Check manual Refresh remains usable on the real Room screen. Verify logout and account switching close sockets.
+7. Verify logout and account switching close sockets, and manual Refresh remains usable on the real Room screen.
 8. Verify HTTPS deployment opens `wss:` with a trusted Origin and valid session cookies. On transient disconnect, verify the bounded GET-authorized reconnect sequence defined in Phase 6-7-C2 below.
 
 These steps require a running browser + FastAPI and are **not proved** by mocked WebSocket/unit tests.
@@ -231,7 +224,7 @@ These are manual integration instructions, **not evidence of an executed two-acc
 
 In addition to silent WebSocket `room.changed` GETs, **user-initiated Ready / Unready / Kick / Leave / Disband** now avoid full-page re-renders while their HTTP requests are pending. Ready/Kick's acknowledged-write follow-up GET is quiet; no transient `正在更新准备状态`, `正在踢出成员`, or `正在同步服务器房间信息` banner is shown. Mutation controls are still visibly disabled during the operation, and the backend Room View remains authoritative (no optimistic Ready or member removal). The existing Room section is reconciled in place, with member DOM keyed by `account_id`; unchanged cards, seats, scroll position, account info, and buttons are retained. Real Room confirmation dialogs are inserted/removed independently of the page, rather than rebuilding the entire shell.
 
-A **successful Leave / Disband** must still change the Room section from Room View to the Create/Join entrance, but now performs one Room-local DOM update without rebuilding the account page. Genuine errors and server-revoked Room access remain visible; manual Refresh retains its explicit feedback. No changes to Auth, MockGateway or backend behavior.
+A **successful Leave / Disband** must still change the Room section from Room View to the Create/Join entrance, but performs one Room-local DOM update without rebuilding the account page. Genuine errors and server-revoked Room access remain visible; manual Refresh retains its explicit feedback. No changes to Auth or backend behavior.
 
 ## Diagnosing Kick not closing the kicked player's real Room (opt-in)
 
@@ -261,7 +254,7 @@ A close code **does not itself prove Kick**: only GET 403/404 revokes Room acces
 
 ### Phase 6-7-C1: missed WebSocket close fallback on return to the page
 
-The backend closes the kicked member's WebSocket with code `1008`, and the existing `onclose` handler performs an authoritative Room GET. If that close event never arrives (for example, the socket handshake failed earlier or the connection was already absent), the frontend cannot receive a push notification. The real Room page now **silently revalidates once when its browser window regains focus or its tab becomes visible**, without creating a timer, polling continuously or reconnecting the socket. A 403/404 clears the old Room UUID and Room View and returns the player to the Create/Join entrance. A 200 keeps the Room. Focus/visibility events close together are coalesced, and an already pending GET is not allowed to overwrite the newer verification result. Mock mode, logout and pages without a verified Room do not initiate these checks.
+The backend closes the kicked member's WebSocket with code `1008`, and the existing `onclose` handler performs an authoritative Room GET. If that close event never arrives (for example, the socket handshake failed earlier or the connection was already absent), the frontend cannot receive a push notification. The real Room page now **silently revalidates once when its browser window regains focus or its tab becomes visible**, without creating a timer, polling continuously or reconnecting the socket. A 403/404 clears the old Room UUID and Room View and returns the player to the Create/Join entrance. A 200 keeps the Room. Focus/visibility events close together are coalesced, and an already pending GET is not allowed to overwrite the newer verification result. Logged-out pages and pages without a verified Room do not initiate these checks.
 
 **Live diagnosis if Kick is still not immediate:** in the kicked player's browser, inspect Network → WS for a successful `/ws/rooms/{room_id}` handshake and a close code `1008`. Check whether a GET `/rooms/{id}` follows and returns `403` (or `404`, as applicable). Observe methods, URLs, status codes and the presence/attributes of Cookie and Origin only; **never copy Cookie values**. The backend `RoomConnectionManager` is an **in-memory manager local to one FastAPI worker**; if the HTTP Kick and WS connection use different server processes or instances, HTTP may succeed while that process's connection manager has no socket to close. This requires deployment/process configuration diagnosis and is not solved by frontend notification handling. For local tests use a single FastAPI worker and the same `localhost` host for frontend and backend. No timer/heartbeat/reconnect is introduced here.
 
@@ -273,7 +266,7 @@ On a remote close (regardless of close code), the controller first obtains an au
 
 Retries use one controller-owned, cancelable timer with exponential backoff: approximately 1, 2, 4, 8, 16 and 30 seconds, capped at 30 seconds with small downward jitter. A WebSocket stuck in `CONNECTING` for 10 seconds is locally closed and the Room is revalidated before another delayed attempt. There is **no periodic HTTP polling**; GET requests are driven only by the disconnect/reconnect recovery, an actual Room change notification, a user-initiated refresh or a focus return. The existing manual Refresh continues working. Focus verification coalesces with an in-progress reconnect; manual GET cannot bypass the scheduled WebSocket backoff.
 
-A successful Leave/Disband and a real logout, Room switch, navigation to Mock, or Room state reset cancel the single recovery timer and invalidate stale asynchronous events using existing generation guards. Leave and Disband also stop reconnection **as soon as the write starts**, while a network-uncertain write still preserves the previous confirmed Room locator and view. A replaced socket's stale open/close callbacks cannot trigger verification or reconnect the wrong Room. Backend authorization, FastAPI WebSocket protocol, HttpOnly Cookie handling, MockGateway and game rules remain unchanged.
+A successful Leave/Disband and a real logout, Room switch or Room state reset cancel the single recovery timer and invalidate stale asynchronous events using existing generation guards. Leave and Disband also stop reconnection **as soon as the write starts**, while a network-uncertain write still preserves the previous confirmed Room locator and view. A replaced socket's stale open/close callbacks cannot trigger verification or reconnect the wrong Room. Backend authorization, FastAPI WebSocket protocol, HttpOnly Cookie handling and game rules remain unchanged.
 
 Optional diagnostics continue to use `window.CABO_DEBUG_ROOM_WS = true`, logging Room IDs, reconnect phase/attempt and bounded delay, plus HTTP status; never Cookie values, session tokens, credentials or raw responses. Expected observable sequence in a test browser:
 
@@ -281,7 +274,7 @@ Optional diagnostics continue to use `window.CABO_DEBUG_ROOM_WS = true`, logging
 2. Interrupt Bob's network/WebSocket connection without revoking his Room membership. Observe close → GET 200 → delayed new WebSocket → `OPEN` → another GET 200. Updates made by Alice while Bob was disconnected should be visible after that final GET.
 3. Separately Kick Bob or Disband the Room: GET 403/404 must clear the old Room and cancel all retries; do **not** interpret close code 1008 alone as proof of Kick.
 4. Force temporary backend unavailability: the last confirmed Room remains visible, and reconnect attempts back off rather than creating a tight loop or duplicate sockets.
-5. While recovery is pending, try confirmed Leave, Disband, Logout, Room switch and entry to Mock; verify the old timer and WebSocket are canceled. Check a late old response/event cannot restore an abandoned Room.
+5. While recovery is pending, try confirmed Leave, Disband, Logout and Room switch; verify the old timer and WebSocket are canceled. Check a late old response/event cannot restore an abandoned Room.
 6. Verify the manual Refresh button, focus return, HTTPS `wss://` deployment and dev Cookie/Origin settings still work.
 
 These are **manual acceptance steps, not an executed live-browser E2E result**. The unit tests use a deterministic fake WebSocket and fake clock to test reconnection order, cancellation, access revocation and stale events.
@@ -292,7 +285,7 @@ The real Room HTTP client now exposes `startGame(roomId)`, calling `POST /rooms/
 
 The real Lobby Host sees **开始游戏** only when the authenticated Host is a verified member. The control is enabled exclusively for `Lobby`, 2–4 members, every non-Host member Ready, and no pending/stale/unknown action. Guests never see it; disabled Start does not send a POST. The same guards run in the controller even if an action is invoked directly.
 
-When a GET returns **Playing**, keep the existing Room ID, server-confirmed members/seats and the navigation locator. Immediately close the **Lobby-only** WebSocket and cancel its recovery timer; subsequent manual GET, focus revalidation, stale socket callbacks or room changes must never reconnect that Lobby WebSocket while the Room is Playing. A Playing Room is **not** treated as unauthorized. HTTP 401/403/404 retain the existing authentication/Room-access failure handling. Nothing enters the Mock demonstration automatically. Phase 7-E2 originally stopped at a **游戏已开始** notice with no Game View; the later real-game integration documented below now resolves the started game and offers **进入真实游戏**.
+When a GET returns **Playing**, keep the existing Room ID, server-confirmed members/seats and the navigation locator. Immediately close the **Lobby-only** WebSocket and cancel its recovery timer; subsequent manual GET, focus revalidation, stale socket callbacks or room changes must never reconnect that Lobby WebSocket while the Room is Playing. A Playing Room is **not** treated as unauthorized. HTTP 401/403/404 retain the existing authentication/Room-access failure handling. No automatic navigation occurs. Phase 7-E2 originally stopped at a **游戏已开始** notice with no Game View; the later real-game integration documented below now resolves the started game and offers **进入真实游戏**.
 
 ### Manual browser acceptance (requires an isolated FastAPI/PostgreSQL test environment)
 

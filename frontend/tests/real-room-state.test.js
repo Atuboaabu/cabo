@@ -123,7 +123,7 @@ test('401 triggers auth revalidation rather than showing an unverified Room',asy
  assert.equal(checked,1);
  assert.equal(rooms.state.view,null);
 });
-test('Reset clears only the Room locator, and Mock gateway remains independent',async()=>{
+test('Reset clears only the Room locator and never falls back to Mock data',async()=>{
  const store=storage();store.setItem('cabo.lastRealRoomId',id);
  const rooms=createRealRoomState({api:{getRoom:async()=>view},storage:store});
  await rooms.restore();
@@ -138,8 +138,8 @@ test('Reset clears only the Room locator, and Mock gateway remains independent',
  assert.match(app,/realRooms\.joinRoom\(\)/);
  assert.match(app,/realRooms\.refresh\(\)/);
  assert.match(app,/realRooms\.restore\(\)/);
- assert.match(app,/进入本地 Mock 演示/);
- assert.doesNotMatch(app,/gateway\.send\('createRoom'\)/);
+ assert.doesNotMatch(app,/进入本地 Mock 演示/);
+ assert.doesNotMatch(app,/gateway/);
 });
 
 test('in-flight Room responses after logout cannot repopulate storage',async()=>{

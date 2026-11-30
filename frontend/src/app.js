@@ -1,5 +1,3 @@
-import { gateway } from './mock.js';
-import { assertCompatible, formatRemaining } from './adapter.js';
 import { passwordsMatch, passwordConfirmationFeedback, resendSecondsRemaining, VERIFICATION_COOLDOWN_MS } from './registration.js';
 import { createAuthApi } from './auth-api.js';
 import { createRoomApi } from './room-api.js';
@@ -9,13 +7,12 @@ import { createGameApi } from './game-api.js';
 import { createGameSocket } from './game-ws.js';
 import { createRealGameState } from './real-game-state.js';
 import { realGameMarkup, timeText } from './real-game-page.js';
-import { cardAbility, abilityLegendMarkup } from './card-abilities.js';
 
 const root=document.querySelector('#app');
-let view,screen='auth',authMode='login',notice='',busy=false,selected=[],modal=null,request=0;
+let screen='auth',authMode='login',notice='';
 let verificationCooldownUntil=0;
 let verificationRequestPending=false;
-// Real cookie-auth state: public Account only, never copied into MockGateway.
+// Real cookie-auth state: public Account only, never copied into frontend state.
 let realAuthState='checking', realAccount=null, realAuthError='', realBusy=false;
 let realRoomConfirmation=null, realRoomDialogReturnFocus=null;
 let activeDialog=null;
@@ -43,17 +40,10 @@ function deactivateDialog({restore=true}={}){
  activeDialog=null;
  if(restore)restoreDialogFocus(returnTarget);
 }
-function closeMockDialog(){
- if(!modal)return;
- modal=null;render();deactivateDialog();
-}
 function syncOpenDialog(){
- const node=root.querySelector('[data-real-room-dialog] .modal,[data-mock-dialog] .modal');
- if(!node)return;
- if(activeDialog?.node===node)return;
- const real=!!node.closest('[data-real-room-dialog]');
- activateDialog(node,real?()=>dismissRealRoomDialog():closeMockDialog,
-  real?realRoomDialogReturnFocus:modal?.returnTarget);
+ const node=root.querySelector('[data-real-room-dialog] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissRealRoomDialog(),realRoomDialogReturnFocus);
 }
 document.addEventListener('keydown',e=>{
  if(!activeDialog)return;
@@ -208,7 +198,7 @@ async function returnToRoomAfterGame(){
 }
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roomStateLabel=state=>({Lobby:'等待开始',Playing:'游戏进行中'}[state]||state);
-const btn=(label,action,kind='outline',disabled=false)=>'<button type="button" class="'+kind+'" data-action="'+esc(action)+'" '+(disabled||busy?'disabled':'')+'>'+esc(label)+'</button>';
+const btn=(label,action,kind='outline',disabled=false)=>'<button type="button" class="'+kind+'" data-action="'+esc(action)+'" '+(disabled?'disabled':'')+'>'+esc(label)+'</button>';
 // Shared blocking/empty state: one clear status, one explanation, visible exits.
 // body is trusted markup built in this module, never server text.
 function statePanel({tone='info',eyebrow='',title,error='',body='',actions='',busy=false}){
@@ -218,8 +208,6 @@ function statePanel({tone='info',eyebrow='',title,error='',body='',actions='',bu
   (error?'<p class="form-feedback state-error" role="alert">'+esc(error)+'</p>':'')+body+'</div>'+
   (actions?'<div class="state-actions">'+actions+'</div>':'')+'</article>';
 }
-const actions=()=>new Set(view.game?.legalActions||[]);
-const nav=x=>{screen=x;selected=[];render();};
 function realRoomDialogMarkup(){
  if(!realRoomConfirmation)return '';
  return '<div class="veil" data-real-room-dialog><section class="modal" role="dialog" aria-modal="true" aria-labelledby="real-room-modal-title" aria-describedby="real-room-modal-message" tabindex="-1"><h2 id="real-room-modal-title">'+esc(realRoomConfirmation.title)+'</h2><p id="real-room-modal-message">'+esc(realRoomConfirmation.message)+'</p><div class="button-row"><button type="button" class="outline" data-action="realRoomCancel" data-modal-cancel>取消</button><button type="button" class="'+(realRoomConfirmation.danger?'danger':'primary')+'" data-action="realRoomApprove">确认</button></div></section></div>';
@@ -241,9 +229,13 @@ function dismissRealRoomDialog({restore=true}={}){
  realRoomDialogReturnFocus=null;
 }
 function shell(inner,cls=''){
- // Mock shell controls must never appear on the real account/Room page.
- const room=['real-account','real-game'].includes(screen)?null:view.room, account=['real-account','real-game'].includes(screen)?null:view.account;
- return '<div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-icon">♤</span>cabo'+(room?'<span class="room-chip">房间 '+esc(room.id)+'</span>':'')+'</div><div class="top-actions"><span class="mock-tag">'+(screen==='real-account'?'真实账号':screen==='real-game'?'真实游戏':screen==='auth'&&(realAuthState==='checking'||realAuthState==='unavailable')?'账号认证':screen==='auth'&&authMode==='login'?'账号登录':screen==='auth'&&(authMode==='register'||authMode==='registered')?'账号注册':'◈ MOCK · 受限演示')+'</span>'+(account?btn('当前房间','lobby','small quiet')+btn('设置','settings','small quiet')+btn('退出','logout','small quiet'):'')+( ['real-account','real-game','auth'].includes(screen)?'':'<span class="connection '+esc(view.connection)+'">● '+({connected:'已连接',disconnected:'已断线','taken-over':'连接已被接管'}[view.connection]||'未连接')+'</span>')+'</div></header>'+(notice?'<div class="notice '+(notice.startsWith('✕')?'error':notice.startsWith('✓')?'success':'')+'" role="'+(notice.startsWith('✕')?'alert':'status')+'">'+esc(notice)+btn('×','dismiss','close')+'</div>':'')+'<main class="main '+cls+'">'+inner+'</main>'+(account?'<aside class="qa-strip" aria-label="Mock 场景"><strong>演示场景</strong>'+['disconnect','reconnect','takeover','reclaim','expireSession'].map((a,i)=>btn(['断线','重连','新设备接管','重新接管','会话过期'][i],a,'small outline')).join('')+'</aside>':'')+'<footer class="footer">一张圆桌，一起 CABO。</footer>'+(modal?'<div class="veil" data-mock-dialog><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message" tabindex="-1"><h2 id="modal-title">'+esc(modal.title)+'</h2><p id="modal-message">'+esc(modal.message)+'</p><div class="button-row"><button type="button" class="outline" data-action="cancelModal" data-modal-cancel>取消</button><button type="button" class="'+(modal.danger?'danger':'primary')+'" data-action="confirmModal">确认</button></div></section></div>':'')+(screen==='real-account'?realRoomDialogMarkup():'')+'</div>';
+ const mode=screen==='real-account'?'账号大厅':screen==='real-game'?'对局':
+  realAuthState==='checking'?'正在认证':realAuthState==='unavailable'?'认证不可用':
+  authMode==='registered'?'账号注册':authMode==='register'?'账号注册':'账号登录';
+ return '<div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-icon">♤</span>cabo</div><div class="top-actions"><span class="mode-tag">'+mode+'</span></div></header>'+
+  (notice?'<div class="notice '+(notice.startsWith('✕')?'error':notice.startsWith('✓')?'success':'')+'" role="'+(notice.startsWith('✕')?'alert':'status')+'">'+esc(notice)+btn('×','dismiss','close')+'</div>':'')+
+  '<main class="main '+cls+'">'+inner+'</main><footer class="footer">一张圆桌，一起 CABO。</footer>'+
+  (screen==='real-account'?realRoomDialogMarkup():'')+'</div>';
 }
 function realRoomPanel(){
  const room=realRooms.state,waiting=!!room.pending;
@@ -364,116 +356,43 @@ function renderSilentRoom(){
  return true;
 }
 function realAccountPage(){
- return shell('<section class="dashboard real-account-page"><div class="account-hero"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div><aside class="account-strip" aria-label="账号信息"><div class="account-strip-main"><div class="avatar" aria-hidden="true">'+esc(realAccount.username[0]||'?')+'</div><div class="account-strip-copy"><strong>'+esc(realAccount.username)+'</strong><small>'+esc(realAccount.email)+'</small></div><div class="account-strip-actions"><button type="button" class="primary small" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button>'+btn('进入本地 Mock 演示','enterDemo','outline small',realBusy)+'</div></div><p id="real-auth-feedback" class="hint form-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p><p class="hint account-strip-note">Mock 演示使用独立的本地演示身份，不会以真实账号加入房间。</p></aside></div>'+realRoomPanel()+'</section>','dashboard-main');
+ return shell('<section class="dashboard real-account-page"><div class="account-hero"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div><aside class="account-strip" aria-label="账号信息"><div class="account-strip-main"><div class="avatar" aria-hidden="true">'+esc(realAccount.username[0]||'?')+'</div><div class="account-strip-copy"><strong>'+esc(realAccount.username)+'</strong><small>'+esc(realAccount.email)+'</small></div><div class="account-strip-actions"><button type="button" class="outline small" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button></div></div><p id="real-auth-feedback" class="hint form-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p></aside></div>'+realRoomPanel()+'</section>','dashboard-main');
 }
 function realAuthLoading(){
  return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在检查登录状态…</h2><p class="subtitle" role="status">正在通过服务器恢复会话。</p><p class="hint">此操作只读取账号状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
 }
 function realAuthUnavailable(){
- return shell('<section class="auth-stage"><div class="auth-panel"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>认证服务暂不可用</h2><p class="form-feedback" data-tone="error" role="alert">'+esc(realAuthError||'无法确认当前登录状态，请稍后重试。')+'</p><button type="button" class="primary full" data-action="retryRealAuth">重试连接</button><div class="demo-entry">'+btn('进入本地 Mock 演示','enterDemo','outline full')+'</div><p class="hint">当前状态未知，并不代表已退出登录；也可以先在本地 Mock 演示中继续体验。</p></div></section>','auth-main');
+ return shell('<section class="auth-stage"><div class="auth-panel"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>认证服务暂不可用</h2><p class="form-feedback" data-tone="error" role="alert">'+esc(realAuthError||'无法确认当前登录状态，请稍后重试。')+'</p><button type="button" class="primary full" data-action="retryRealAuth">重试连接</button><p class="hint">当前状态未知，并不代表已退出登录；请确认后端服务与网络后重试。</p></div></section>','auth-main');
 }
 function authentication(){
  if(authMode==='registered')return shell('<section class="auth-stage"><div class="felt-table" aria-hidden="true"><div class="table-line"></div></div><div class="auth-panel"><div class="ornament">♧　♤　♧</div><h1 class="auth-logo">cabo</h1><div class="rule"></div><h2>注册成功</h2><p class="registration-complete" role="status">账号已创建，请返回登录页面使用邮箱和密码登录。</p><button type="button" class="primary full" data-auth="login">返回登录</button></div></section>','auth-main');
- const config={
-  login:['入座，开始这一局','欢迎回到 CABO。','登录'],
-  register:['加入 CABO 圆桌','设置账号，和朋友一起开局。','验证并注册'],
-  forgot:['找回账号访问','仅已验证邮箱可用于邮箱恢复。','发送恢复邮件'],
-  verify:['验证邮箱','验证你的邮箱地址。','发送验证邮件'],
-  reset:['重置密码','请设置新的密码。','提交重置']
- };
- const [heading,subtitle,submit]=config[authMode];
  const registration=authMode==='register';
- const email=authMode!=='reset'?'<label>邮箱<input type="email" name="email" required autocomplete="email" placeholder="输入可接收邮件的邮箱地址"></label>':'';
- const password=['login','register','reset'].includes(authMode)?'<label>密码<input type="password" name="password" required autocomplete="'+(authMode==='login'?'current-password':'new-password')+'" placeholder="输入密码"></label>':'';
+ const [heading,subtitle,submit]=registration
+  ?['加入 CABO 圆桌','设置账号，和朋友一起开局。','验证并注册']
+  :['入座，开始这一局','欢迎回到 CABO。','登录'];
+ const email='<label>邮箱<input type="email" name="email" required autocomplete="email" placeholder="输入可接收邮件的邮箱地址"></label>';
+ const password='<label>密码<input type="password" name="password" required autocomplete="'+(registration?'new-password':'current-password')+'" placeholder="输入密码"></label>';
  const confirmation=registration?'<label>确认密码<input type="password" name="confirmPassword" required autocomplete="new-password" placeholder="再次输入密码" aria-describedby="password-confirmation-status"></label><p class="hint password-confirmation-status" id="password-confirmation-status" role="status" aria-live="polite"></p>':'';
  const seconds=resendSecondsRemaining(verificationCooldownUntil);
  const code=registration?'<div class="registration-verification"><label for="registration-code">验证码</label><div class="code-row"><input id="registration-code" name="code" inputmode="numeric" pattern="[0-9]+" autocomplete="one-time-code" required placeholder="输入验证码" aria-describedby="registration-code-status"><button type="button" class="outline" data-action="requestRegistrationCode" '+(seconds>0||verificationRequestPending?'disabled':'')+'>'+(seconds>0?seconds+'秒后重发':verificationRequestPending?'发送中…':'发送验证码')+'</button></div><p class="hint form-feedback" id="registration-code-status" role="status" aria-live="polite"></p></div>':'';
  const nickname=registration?'<label>昵称<input type="text" name="nickname" required autocomplete="nickname" placeholder="设置昵称（不可重复）"></label>':'';
- const authLinks=authMode==='login'
-  ?[['register','注册账号'],['forgot','忘记密码？']]
-  :[['login','返回登录']];
- const loginDemo=authMode==='login'?'<div class="demo-entry">'+btn('进入本地 Mock 演示','enterDemo','outline full')+'</div>':'';
- return shell('<section class="auth-stage"><div class="felt-table" aria-hidden="true"><div class="table-line"></div><div class="ornamental-deck">♠<small>CABO</small></div></div><div class="auth-panel"><div class="ornament">♧　♤　♧</div><h1 class="auth-logo">cabo</h1><div class="rule"></div><h2>'+heading+'</h2><p class="subtitle">'+subtitle+'</p><form id="auth-form">'+(authMode==='reset'?'<label>恢复凭据<input name="token" required autocomplete="off"></label>':email)+nickname+password+confirmation+code+'<button class="primary full" type="submit" '+(busy?'disabled':'')+'>'+submit+'</button>'+(registration?'<p class="hint form-feedback" id="registration-feedback" role="status" aria-live="polite"></p>':authMode==='login'?'<p class="hint form-feedback" id="login-feedback" role="status" aria-live="polite"></p>':'')+'</form>'+loginDemo+'<div class="auth-bottom">'+authLinks.map(([mode,label])=>'<a href="#'+mode+'" data-auth="'+mode+'">'+label+'</a>').join(' · ')+'</div></div></section>','auth-main');
-}
-function dashboard(){
- if(!view.room)return shell('<section class="dashboard"><div class="intro"><span class="eyebrow">THE CABO CLUB</span><h1>今晚，围坐一桌。</h1><p>创建圆桌或输入房间编号。每个账号同时最多属于一个 Room。</p></div><div class="lobby-grid"><article class="paper-card"><div class="card-symbol">♤</div><h2>创建房间</h2><p>成为 Host，邀请最多三位朋友。</p>'+btn('创建新房间','createRoom','primary full')+'</article><article class="paper-card"><div class="card-symbol">♧</div><h2>加入房间</h2><p>输入朋友提供的编号。</p><form id="join-form"><label>房间编号<input name="code" required placeholder="例如 042"></label><button type="submit" class="primary full">加入房间</button></form></article></div></section>','dashboard-main');
- const r=view.room,me=r.members.find(m=>m.id==='demo-me'),host=!!me?.host,playing=r.state==='Playing';
- if(r.state==='Closed')return shell('<section class="blocked paper-card"><h1>房间已关闭</h1><p>Room Closed 不再接纳成员。</p>'+btn('返回大厅','clearClosed','primary')+'</section>');
- return shell('<section class="lobby-page"><div class="section-heading"><div><span class="eyebrow">ROOM · '+esc(r.id)+'</span><h1>'+(playing?'游戏进行中':'围桌等候朋友')+'</h1><p>'+(playing?'普通 Leave 不合法，返回已授权游戏。':'2–4 名玩家可以开局；非 Host 需要 Ready。')+'</p></div><span class="status-pill">'+r.state+'</span></div><div class="lobby-layout"><div class="paper-card seats"><div class="card-title"><h2>房间成员</h2><span>'+r.members.length+' / 4</span></div><div class="member-list">'+r.members.map((m,i)=>'<div class="member"><div class="avatar">'+esc(m.name[0])+'</div><div><strong>'+esc(m.name)+'</strong><small>座位 '+(i+1)+' · ID '+esc(m.id)+'</small></div><div class="member-meta">'+(m.host?'<span class="gold-chip">HOST</span>':'<span class="'+(m.ready?'ready':'unready')+'">'+(m.ready?'✓ 已准备':'○ 未准备')+'</span>')+(host&&!m.host?btn('移除','kick:'+m.id,'small outline'):'')+'</div></div>').join('')+'</div>'+(!playing&&host?btn('载入演示对手','addDemoMembers','outline full'):'')+'</div><div class="paper-card lobby-aside"><div class="card-symbol">♠</div><h2>'+(playing?'返回当前游戏':'准备好了吗？')+'</h2><p>Host Start 需要 2–4 名玩家，且所有非 Host 已 Ready。</p>'+(playing?btn('返回当前游戏','game','primary full'):host?btn('开始游戏','start','primary full',r.members.length<2||r.members.some(m=>!m.host&&!m.ready)):btn(me?.ready?'取消准备':'我已准备','toggleReady','primary full'))+(!playing?btn('离开房间','leave','outline full')+(host?btn('解散房间','disband','danger full'):''):'')+'</div></div></section>','lobby-main');
-}
-function abilityBadge(ability){
- return '<span class="card-ability" aria-hidden="true"><b>'+esc(ability.name)+'</b><small>'+esc(ability.label)+'</small></span>';
-}
-function card(c,i,owner,selectable){
- const own=owner==='demo-me',privateReveal=own&&view.privateResult?.purpose==='initial'&&view.privateResult.position===i;
- const face=c.faceUp||privateReveal,v=c.faceUp?c.value:privateReveal?view.privateResult.value:null;
- const ability=face?cardAbility(v):null;
- const description=face?'牌面 '+esc(v)+(ability?'，'+ability.name+' 功能：'+esc(ability.effect):''):'背面';
- const title=ability?' title="'+esc(ability.name+'：'+ability.effect)+'"':'';
- return '<button type="button" class="playing-card '+(face?'face-up':'face-down')+(ability?' has-ability':'')+(own&&selected.includes(i)?' selected':'')+'" data-action="'+(selectable?'card:'+i:'noop')+'" '+(selectable?'':'disabled')+' aria-label="第 '+(i+1)+' 张牌，'+description+'"'+title+'>'+
-  '<span class="card-corner">'+(face?esc(v):'✦')+'</span><span class="card-center">'+(face?esc(v):'CABO')+'</span>'+
-  (ability?abilityBadge(ability):'<span class="card-corner bottom">'+(face?esc(v):'✦')+'</span>')+'</button>';
-}
-function results(g){
- if(g.state==='Aborted')return '<section class="result-card"><h1>本局已中止</h1><p>原因：'+esc(g.result?.reason)+'。活动轮次无分数、无赢家。</p>'+btn('返回 Lobby','lobby','primary')+'</section>';
- return '<section class="result-card"><h1>这一局，圆满落幕</h1><p><strong>以下为非权威示意成绩</strong>，并非完整 CABO 裁决。</p><div class="scoreboard">'+g.result.scores.map(s=>'<div><span>'+esc(g.players.find(p=>p.id===s.id)?.name||s.id)+'</span><b>'+s.score+'</b></div>').join('')+'</div>'+btn('返回 Lobby','lobby','primary')+'</section>';
-}
-function controls(g){
- const legal=actions(),has=a=>legal.has(a);
- if(g.phase==='InitialReveal')return '<div><span class="eyebrow">INITIAL REVEAL</span><h2>选择最多两张不同的初始牌</h2><p>已查看 '+g.revealCount+' / 2 · 共享 45 秒；查看两张不自动结束。</p></div><div class="action-buttons">'+btn('结束初始查看','endReveal','primary',!has('endReveal'))+'</div>';
- if(g.turnStep==='waiting')return '<div><span class="eyebrow">等待其他玩家</span><h2>'+(g.phase==='FinalTurns'?'FinalTurns 已开启':'等待服务器权威 View')+'</h2><p>'+(g.finalOrder.length?'剩余顺序：'+esc(g.finalOrder.join(' → ')):'本 Mock 不模拟其他玩家实时行动。')+'</p></div>'+btn('查看示意结算','completeDemoGame');
- if(g.turnStep==='action')return '<div><span class="eyebrow">YOUR TURN</span><h2>选择行动</h2><p>选择抽牌来源或在正常回合起点呼叫 CABO。</p></div><div class="action-buttons">'+btn('从抽牌堆抽牌','draw','primary',!has('draw'))+btn('取弃牌堆顶牌','takeDiscard','outline',!has('takeDiscard'))+btn('呼叫 CABO','cabo','gold',!has('cabo'))+'</div>';
- if(g.turnStep==='card')return '<div><span class="eyebrow">CARD DECISION</span><h2>当前牌 '+esc(g.drawnValue)+'</h2><p>'+(g.drawnSource==='discard'?'弃牌堆取牌只能 Replace。':'可弃掉、单牌 Replace 或使用合法能力。')+' 选中自己一张牌。</p></div><div class="action-buttons">'+btn('确认替换','replace','primary',!has('replace')||selected.length!==1)+btn('弃掉抽到的牌','discard','outline',!has('discard'))+btn('使用能力','ability','gold',!has('ability'))+'</div>';
- if(g.turnStep==='ability')return '<div><span class="eyebrow">ABILITY</span><h2>特殊能力</h2><p>能力原截止：<strong id="ability-timer" data-deadline="'+esc(g.abilityDeadline)+'">'+formatRemaining(g.abilityDeadline)+'</strong>。秘密目标和 Swap 需正式服务器授权。</p></div><div class="action-buttons">'+btn('选择目标（受限）','targetAbility','outline',!has('targetAbility'))+btn('结束能力','endAbility','primary',!has('endAbility'))+btn('撤销本次能力弃牌','undoAbility','outline',!has('undoAbility'))+'</div>';
- return '<p>等待权威同步，受限 Mock 不模拟复杂超时裁决。</p>';
-}
-function game(){
- if(!view.game||!view.room)return dashboard();
- const g=view.game,self=g.players.find(p=>p.id==='demo-me'),opponents=g.players.filter(p=>p.id!=='demo-me'),legal=actions();
- return shell('<div class="game-shell"><div class="game-header"><div><span class="eyebrow">GAME · ROUND '+g.round+'</span><h1>'+esc(g.state==='Completed'?'最终成绩':g.state==='Aborted'?'游戏已中止':g.phase==='InitialReveal'?'初始查看手牌':g.phase==='FinalTurns'?'最后行动阶段':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(g.phase)+'</span><span class="timer" id="timer" data-deadline="'+(g.deadline||'')+'">⏱ '+formatRemaining(g.deadline)+'</span></div></div>'+(['Completed','Aborted'].includes(g.state)?results(g):'<div class="table-zone"><div class="game-felt"><div class="felt-outline"></div><div class="top-players">'+opponents.map((p,i)=>'<div class="opponent pos-'+i+'"><div class="opponent-name"><span class="player-bubble">'+esc(p.name[0])+'</span><strong>'+esc(p.name)+'</strong>'+(g.actingPlayerId===p.id?'<span class="turn-mark">行动中</span>':'')+'</div><div class="mini-hand">'+p.hand.map((c,j)=>card(c,j,p.id,false)).join('')+'</div><small>'+p.hand.length+' 张牌</small></div>').join('')+'</div><div class="piles"><div class="pile-slot"><button data-action="draw" class="deck '+(legal.has('draw')?'interactive':'')+'" '+(!legal.has('draw')?'disabled':'')+'><span>CABO</span></button><span>抽牌堆 · '+g.drawCount+'</span></div><div class="pile-slot"><button data-action="takeDiscard" class="deck discarded '+(legal.has('takeDiscard')?'interactive':'')+'" '+(!legal.has('takeDiscard')?'disabled':'')+'><span>'+esc(g.discardTop??'—')+'</span></button><span>弃牌堆 · 顶牌</span></div></div><div class="self-seat"><div class="self-name"><span class="player-bubble">你</span><strong>'+esc(self?.name)+'</strong>'+(g.actingPlayerId==='demo-me'?'<span class="turn-mark">你的回合</span>':'')+'</div><div class="self-hand">'+self.hand.map((c,i)=>card(c,i,'demo-me',g.phase==='InitialReveal'?legal.has('reveal')&&g.revealCount<2:legal.has('replace'))).join('')+'</div><small>'+self.hand.length+' 张牌</small></div></div></div>'+abilityLegendMarkup+'<section class="action-panel" aria-live="polite">'+controls(g)+'</section>')+'</div>','game-main');
-}
-function settings(){
- if(view.room?.state==='Playing')return shell('<section class="paper-card blocked"><h1>你正在游戏中</h1><p>普通展示名、邮箱、改密及注销均被限制。必要的安全恢复不受阻止。</p>'+btn('返回当前游戏','game','primary')+btn('退出当前会话','logout')+'</section>');
- const a=view.account;
- return shell('<section class="settings-page"><div class="section-heading"><h1>账号设置</h1></div><div class="settings-grid"><article class="paper-card"><h2>账号信息</h2><div class="data-line"><span>注册名 / 游戏展示名</span><strong>'+esc(a.name)+'</strong></div><div class="data-line"><span>邮箱</span><strong>'+esc(a.email)+'</strong></div><div class="data-line"><span>验证</span><strong>'+(a.verified?'已验证':'未验证（需完成验证）')+'</strong></div><form id="name-form"><label>修改注册名<input name="name" required value="'+esc(a.name)+'"></label><p class="hint">新名称必须全局唯一。当前 Mock 仅演示名称冲突和更名失败；正式修改由服务端确认。</p><button class="primary full">保存注册名</button></form></article><article class="paper-card"><h2>账号安全</h2><p>敏感变更需要服务器重新认证及邮箱验证。</p>'+btn('修改邮箱','changeEmail','outline full')+btn('修改密码','changePassword','outline full')+btn('发送验证邮件','requestVerification','outline full')+'<div class="rule"></div><h3>注销账号</h3><p>必须先独立完成合法 Leave，再另行提交注销。</p>'+(view.room?btn('前往 Room 先 Leave','lobby','outline full'):'')+btn('申请注销','deleteAccount','danger full',!!view.room&&view.room.state!=='Closed')+'</article></div></section>','settings-main');
+ const authLinks=registration?[['login','返回登录']]:[['register','注册账号']];
+ return shell('<section class="auth-stage"><div class="felt-table" aria-hidden="true"><div class="table-line"></div><div class="ornamental-deck">♠<small>CABO</small></div></div><div class="auth-panel"><div class="ornament">♧　♤　♧</div><h1 class="auth-logo">cabo</h1><div class="rule"></div><h2>'+heading+'</h2><p class="subtitle">'+subtitle+'</p><form id="auth-form">'+email+nickname+password+confirmation+code+'<button class="primary full" type="submit">'+submit+'</button>'+(registration?'<p class="hint form-feedback" id="registration-feedback" role="status" aria-live="polite"></p>':'<p class="hint form-feedback" id="login-feedback" role="status" aria-live="polite"></p>')+'</form><div class="auth-bottom">'+authLinks.map(([mode,label])=>'<a href="#'+mode+'" data-auth="'+mode+'">'+label+'</a>').join(' · ')+'</div></div></section>','auth-main');
 }
 function render(){
  if(screen==='real-game'&&realAuthState==='authenticated'){
   root.innerHTML=shell(realGameMarkup(realGames.state),'game-main');return;
  }
- view=assertCompatible(gateway.snapshot());
  if(realAuthState==='checking'){root.innerHTML=realAuthLoading();return;}
- if(screen==='auth'&&realAuthState==='unavailable'){root.innerHTML=realAuthUnavailable();return;}
- if(screen==='auth'&&realAuthState==='authenticated')screen='real-account';
+ if(realAuthState==='unavailable'){root.innerHTML=realAuthUnavailable();return;}
+ if(realAuthState==='authenticated'&&screen==='auth')screen='real-account';
  if(screen==='real-account'&&realAuthState!=='authenticated')screen='auth';
  if(screen==='real-account'){
   if(!realBusy)realRooms.resumeNotifications();
   root.innerHTML=realAccountPage();syncOpenDialog();return;
  }
- if(!view.account&&screen!=='auth')screen='auth';
- if(screen==='game'&&!view.game)screen='lobby';
- root.innerHTML=screen==='auth'?authentication():screen==='game'?game():screen==='settings'?settings():dashboard();
- syncOpenDialog();
-}
-function confirm(title,message,command,payload={},danger=false,returnTarget=document.activeElement){modal={title,message,command,payload,danger,returnTarget};render();}
-async function send(command,payload={}){
- if(busy)return;
- busy=true;render();
- try{
-  const result=await gateway.send(command,payload,'ui-'+(++request));
-  notice=(result.status==='Accepted'?'✓ ':'✕ ')+result.message+(result.code?' · '+result.code:'');
-  if(result.status==='Accepted'){
-   if(['enterDemo','login'].includes(command)){
-    if(command==='enterDemo')realRooms.pauseNotifications();
-    screen='lobby';
-   }
-   if(['start','reclaim','completeDemoGame'].includes(command))screen='game';
-   if(['createRoom','joinRoom','leave','disband','clearClosed'].includes(command))screen='lobby';
-   if(['logout','expireSession'].includes(command))screen='auth';
-   selected=[];
-  }
- }catch(e){notice='操作结果不确定，请同步权威 View：'+e.message;}
- finally{busy=false;render();}
+ screen='auth';
+ root.innerHTML=authentication();
 }
 // HttpOnly Cookie remains browser-managed; only public Account fields live here.
 async function restoreRealSession({skipRoomRestore=false}={}){
@@ -546,9 +465,9 @@ async function logoutRealSession(){
   }
  }finally{realBusy=false;render();}
 }
-// Real registration is deliberately separate from the Mock Gateway and its
-// session/Room state. Form values remain in the DOM on errors for correction.
-// Keep feedback close to the relevant field, with a clear visual state.
+// Registration uses the real Auth API. Form values remain in the DOM on errors
+// for correction. Keep feedback close to the relevant field, with a clear
+// visual state.
 function showFormFeedback(element, message, tone='info'){
  if(!element)return;
  element.textContent=message;
@@ -656,10 +575,11 @@ function approveRealRoom(){
 }
 root.addEventListener('click',e=>{
  const link=e.target.closest('[data-auth]');
- if(link){e.preventDefault();authMode=link.dataset.auth;notice='';render();return;}
+ if(link&&['login','register'].includes(link.dataset.auth)){
+  e.preventDefault();authMode=link.dataset.auth;notice='';render();return;
+ }
  const el=e.target.closest('[data-action]');if(!el||el.disabled)return;
  const a=el.dataset.action;
- if(a==='noop')return;
  if(a==='requestRegistrationCode'){requestRealRegistrationCode(el);return;}
  if(a==='realGameRefresh'){void realGames.sync();return;}
   if(a==='realGameRetry'){void realGames.retry();return;}
@@ -735,19 +655,6 @@ root.addEventListener('click',e=>{
   confirmRealRoom('kick',a.slice('realRoomKick:'.length),el);return;
  }
  if(a==='dismiss'){notice='';render();return;}
- if(a==='cancelModal'){closeMockDialog();return;}
- if(a==='confirmModal'){const m=modal;if(!m)return;modal=null;render();deactivateDialog();send(m.command,m.payload);return;}
- if(['lobby','game','settings'].includes(a)){nav(a);return;}
- if(a.startsWith('card:')){const i=Number(a.slice(5));if(view.game?.phase==='InitialReveal')send('reveal',{index:i});else{selected=selected.includes(i)?[]:[i];render();}return;}
- if(a.startsWith('kick:')){confirm('移除成员','Playing Kick 将 Aborted 当前 Game。','kick',{memberId:a.slice(5)},true,el);return;}
- if(a==='disband'){confirm('解散房间','关闭 Room 不可撤销；当前 Game 可能中止。','disband',{},true,el);return;}
- if(a==='leave'){confirm('离开房间','Leave 与注销是两项独立正式请求。','leave',{},false,el);return;}
- if(a==='cabo'){confirm('呼叫 CABO','将结束本次正常 Turn 并进入 FinalTurns。','cabo',{},false,el);return;}
- if(a==='endReveal'&&view.game?.revealCount<2){confirm('提前结束查看','剩余机会将作废，是否继续？','endReveal',{},false,el);return;}
- if(a==='deleteAccount'){confirm('申请注销','受限 Mock 不实际注销账号。','deleteAccount',{},true,el);return;}
- if(a==='toggleReady'){send('ready',{ready:!view.room.members.find(m=>m.id==='demo-me')?.ready});return;}
- if(a==='replace'){send('replace',{positions:[...selected]});return;}
- send(a);
 });
 root.addEventListener('input',e=>{
  if(e.target?.name==='roomCode'&&e.target.closest('form')?.id==='real-room-join-form'){
@@ -773,20 +680,13 @@ root.addEventListener('submit',e=>{
     f.elements.namedItem('confirmPassword')?.reportValidity();
     return;
    }
+   submitRealRegistration(f,p);
+  }else if(authMode==='login'){
+   submitRealLogin(f,p);
   }
-  if(authMode==='register'){submitRealRegistration(f,p);return;}
-  if(authMode==='login'){submitRealLogin(f,p);return;}
-  send(({forgot:'requestRecovery',verify:'requestVerification',reset:'resetPassword'})[authMode]||authMode,p);
  }
- if(f.id==='join-form')send('joinRoom',p);
- if(f.id==='name-form')send('changeName',p);
 });
-setInterval(()=>{
- const updated=gateway.snapshot();
- if(updated.game?.phase!==view.game?.phase||updated.game?.turnStep!==view.game?.turnStep||updated.session!==view.session){render();return;}
- root.querySelectorAll('[data-deadline]').forEach(el=>{const d=Number(el.dataset.deadline)||null;el.textContent=(el.id==='timer'?'⏱ ':'')+formatRemaining(d);});
- updateVerificationCountdown();
-},500);
+setInterval(updateVerificationCountdown,1000);
 // A room socket may have failed to connect or its close notification may be
 // missed while the page is backgrounded. Revalidate on return, not by polling.
 let roomFocusCheckScheduled=false;
@@ -813,6 +713,5 @@ if(typeof document.addEventListener==='function'){
 window.addEventListener('pagehide',()=>{realRooms.pauseNotifications();realGames.reset({keepLocator:true});});
 window.addEventListener('online',()=>{if(screen==='real-game')realGames.onReturn();else if(screen==='real-account'&&realAuthState==='authenticated')realRooms.verifyOnReturn();});
 window.addEventListener('pageshow',e=>{if(e.persisted)restoreRealSession();});
-window.addEventListener('keydown',e=>{if(!['real-account','real-game'].includes(screen)&&e.altKey&&e.shiftKey&&e.key.toLowerCase()==='m'){e.preventDefault();confirm('模拟新设备接管','旧连接会停止接受受保护操作。','takeover');}});
 render();
 restoreRealSession();
