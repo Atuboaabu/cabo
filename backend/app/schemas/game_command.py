@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Literal
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from app.schemas.game import (InitialPeekResult, InitialPeekCompleteResult,
@@ -105,3 +105,99 @@ class DiscardDrawPileCardCommandOutcome(BaseModel):
 
 class DiscardDrawPileCardCommandRequest(BaseModel):
     request_id: UUID
+
+class MultiCardReplaceCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    positions: list[Annotated[int, Field(ge=0)]] = Field(
+        min_length=2,
+        max_length=4
+    )
+
+    @model_validator(mode="after")
+    def validate_distinct_positions(self)->Self:
+        if len(set(self.positions)) != len(self.positions):
+            raise ValueError("Replace target positions must be distinct")
+        return self
+
+class MultiCardReplaceCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class MultiCardReplaceCommandRequest(BaseModel):
+    request_id: UUID
+    positions: list[Annotated[int, Field(ge=0)]] = Field(
+        min_length=2,
+        max_length=4
+    )
+
+    @model_validator(mode="after")
+    def validate_distinct_positions(self)->Self:
+        if len(set(self.positions)) != len(self.positions):
+            raise ValueError("Replace target positions must be distinct")
+        return self
+
+class NewCardPositionChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["NewCardPosition"] = "NewCardPosition"
+    position: Annotated[int, Field(ge=0)]
+
+class MainCardSideChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["MainCardSide"] = "MainCardSide"
+    side: Literal["Left", "Right"]
+
+class PenaltyCardSideChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["PenaltyCardSide"] = "PenaltyCardSide"
+    side: Literal["Left", "Right"]
+
+ReplacePlacementChoice = Annotated[
+    NewCardPositionChoice | MainCardSideChoice | PenaltyCardSideChoice,
+    Field(discriminator="kind")
+]
+
+class CompleteReplacePlacementCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    decision_token: UUID
+    choice: ReplacePlacementChoice
+
+class CompleteReplacePlacementCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class CompleteReplacePlacementCommandRequest(BaseModel):
+    request_id: UUID
+    decision_token: UUID
+    choice: ReplacePlacementChoice

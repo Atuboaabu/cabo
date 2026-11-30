@@ -110,7 +110,7 @@ class TakeFromDiscardPileResult(BaseModel):
 
 class DecisionTargetView(BaseModel):
     owner_account_id: UUID
-    position: Annotated[int, Field(ge=0, le=3)]
+    position: Annotated[int, Field(ge=0)]
     face_up: bool
 
 class DrawPileMainCardDecisionView(BaseModel):
@@ -124,21 +124,42 @@ MainCardDecisionView = (
     DrawPileMainCardDecisionView | DiscardPileMainCardDecisionView
 )
 
+class ReplacePlacementView(BaseModel):
+    decision_token: UUID
+    task: Literal[
+        "ChooseNewCardPosition",
+        "ChooseMainCardSide",
+        "ChoosePenaltyCardSide",
+    ]
+    candidate_positions: list[Annotated[int, Field(ge=0)]] = Field(
+        default_factory=list
+    )
+    main_card_side: Literal["Left", "Right"] | None = None
+
 class DecisionContextView(BaseModel):
     game_session_id: UUID
     round_number: int = Field(ge=1)
     turn_id: UUID
     turn_number: int = Field(gt=0)
     account_id: UUID
-    decision_type: Literal["ChooseAction", "HandleMainCard"]
+    decision_type: Literal[
+        "ChooseAction",
+        "HandleMainCard",
+        "HandleReplacePlacement",
+    ]
     main_card: MainCardDecisionView | None
     legal_actions: list[Literal[
         "DrawFromDrawPile",
         "TakeFromDiscardPile",
         "DiscardDrawPileCard",
         "SingleCardReplace",
+        "MultiCardReplace",
+        "ChooseNewCardPosition",
+        "ChooseMainCardSide",
+        "ChoosePenaltyCardSide",
     ]]
     replace_targets: list[DecisionTargetView]
+    replace_placement: ReplacePlacementView | None = None
     deadline_at: datetime
     server_time: datetime
     state_revision: int = Field(ge=0)

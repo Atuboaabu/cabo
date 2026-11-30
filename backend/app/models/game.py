@@ -322,11 +322,13 @@ class GameTurn(Base):
             name="uq_game_turns_turn_number_in_game_session"
         ),
         CheckConstraint(
-            "state IN ('AwaitingAction', 'AwaitingCardDecision', 'Completed', 'Aborted')",
+            "state IN ('AwaitingAction', 'AwaitingCardDecision', "
+            "'AwaitingPlacement', 'Completed', 'Aborted')",
             name="ck_game_turns_state_inrange"
         ),
         CheckConstraint(
-            "(state IN ('AwaitingAction', 'AwaitingCardDecision') AND ended_at IS NULL) "
+            "(state IN ('AwaitingAction', 'AwaitingCardDecision', "
+            "'AwaitingPlacement') AND ended_at IS NULL) "
             "OR "
             "(state IN ('Completed', 'Aborted') AND ended_at IS NOT NULL)",
             name="ck_game_turns_state_valid"
@@ -354,11 +356,15 @@ class GameTurn(Base):
             name="ck_game_turns_main_card_info_null_in_awaitingaction"
         ),
         CheckConstraint(
-            "(state = 'AwaitingCardDecision' AND " \
+            "(state IN ('AwaitingCardDecision', 'AwaitingPlacement') AND " \
             "main_card_id IS NOT NULL AND " \
             "main_card_source IS NOT NULL) OR " \
-            "(state <> 'AwaitingCardDecision')",
+            "(state NOT IN ('AwaitingCardDecision', 'AwaitingPlacement'))",
             name="ck_game_turns_main_card_info_notnull_in_awaitingcarddecision"
+        ),
+        CheckConstraint(
+            "extra_penalty_points >= 0",
+            name="ck_game_turns_extra_penalty_points_nonnegative"
         )
     )
 
@@ -423,6 +429,119 @@ class GameTurn(Base):
     main_card_source: Mapped[str | None] = mapped_column(
         String(20),
         nullable=True
+    )
+
+    extra_penalty_points: Mapped[int] = mapped_column(
+        default=0,
+        server_default=text("0"),
+        nullable=False
+    )
+
+class GameTurnReplace(Base):
+    __tablename__ = "game_turn_replaces"
+    __table_args__ = (
+        UniqueConstraint(
+            "game_turn_id",
+            name="uq_game_turn_replaces_game_turn_id"
+        ),
+        CheckConstraint(
+            "outcome IN ('Success', 'Mismatch')",
+            name="ck_game_turn_replaces_outcome_valid"
+        ),
+        CheckConstraint(
+            "jsonb_array_length(selected_card_ids) >= 2 AND " \
+            "jsonb_array_length(selected_card_ids) <= 4",
+            name="ck_game_turn_replaces_selected_count"
+        ),
+        CheckConstraint(
+            "new_card_position IS NULL OR new_card_position >= 0",
+            name="ck_game_turn_replaces_new_position_nonnegative"
+        ),
+        CheckConstraint(
+            "main_card_side IS NULL OR main_card_side IN ('Left', 'Right')",
+            name="ck_game_turn_replaces_main_side_valid"
+        ),
+        CheckConstraint(
+            "penalty_card_side IS NULL OR " \
+            "penalty_card_side IN ('Left', 'Right')",
+            name="ck_game_turn_replaces_penalty_side_valid"
+        ),
+        CheckConstraint(
+            "penalty_card_id IS NULL OR penalty_card_id <> main_card_id",
+            name="ck_game_turn_replaces_penalty_distinct"
+        )
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        primary_key=True
+    )
+
+    game_turn_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_turns.id"),
+        nullable=False
+    )
+
+    game_session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    game_round_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_rounds.id"),
+        nullable=False
+    )
+
+    main_card_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_cards.id"),
+        nullable=False
+    )
+
+    penalty_card_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("game_cards.id"),
+        nullable=True
+    )
+
+    selected_card_ids: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False
+    )
+
+    outcome: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    new_card_position: Mapped[int | None] = mapped_column(
+        nullable=True
+    )
+
+    main_card_side: Mapped[str | None] = mapped_column(
+        String(10),
+        nullable=True
+    )
+
+    penalty_card_side: Mapped[str | None] = mapped_column(
+        String(10),
+        nullable=True
+    )
+
+    decision_token: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        nullable=False
+    )
+
+    committed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
     )
 
 class GameCommandRequest(Base):

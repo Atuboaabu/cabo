@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.exc import exceptions
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
-                        GameSession, GameTurn, Room, UserAccount)
+                        GameSession, GameTurn, GameTurnReplace, Room,
+                        UserAccount)
 from app.services import game, game_command, game_turn
 
 
@@ -45,6 +46,11 @@ def _cleanup(
             session.execute(
                 delete(GameCommandRequest).where(
                     GameCommandRequest.game_session_id == game_session_id
+                )
+            )
+            session.execute(
+                delete(GameTurnReplace).where(
+                    GameTurnReplace.game_session_id == game_session_id
                 )
             )
             session.execute(
@@ -94,6 +100,7 @@ def game_fixture(
     main_card_source: str = "DrawPile",
     turn_state: str = "AwaitingCardDecision",
     deadline_offset: timedelta = timedelta(seconds=90),
+    acting_hand_values: tuple[int, ...] | None = None,
 ):
     suffix = uuid.uuid4().hex
     now = datetime.now(timezone.utc)
@@ -180,9 +187,16 @@ def game_fixture(
                         game_session_id=game_session.id,
                         game_round_id=game_round.id,
                         value=(
-                            7
-                            if player.seat_index == acting_seat and position == 0
-                            else (player.seat_index + position) % 14
+                            acting_hand_values[position]
+                            if (
+                                player.seat_index == acting_seat and
+                                acting_hand_values is not None
+                            )
+                            else (
+                                7
+                                if player.seat_index == acting_seat and position == 0
+                                else (player.seat_index + position) % 14
+                            )
                         ),
                         location="Hand",
                         owner_game_player_id=player.id,
@@ -350,6 +364,72 @@ def expire(fixture: GameFixture):
             session,
             fixture.game_session_id,
         )
+
+
+def multi_replace(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    positions: list[int],
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[fixture.acting_seat],
+        )
+        assert user is not None
+        return game_command.multi_card_replace_command(
+            session,
+            user,
+            fixture.game_session_id,
+            request_id,
+            positions,
+        )
+
+
+def complete_placement(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    decision_token: uuid.UUID,
+    choice: dict,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.complete_replace_placement_command(
+            session,
+            user,
+            fixture.game_session_id,
+            request_id,
+            decision_token,
+            choice,
+        )
+
+
+def hand_cards_by_position(
+    fixture: GameFixture,
+    seat: int | None = None,
+) -> dict[int, GameCard]:
+    with Session(engine) as session:
+        cards = session.execute(
+            select(GameCard).where(
+                GameCard.game_session_id == fixture.game_session_id,
+                GameCard.game_round_id == fixture.game_round_id,
+                GameCard.owner_game_player_id == fixture.player_by_seat[
+                    fixture.acting_seat if seat is None else seat
+                ],
+                GameCard.location == "Hand",
+            ).order_by(GameCard.position)
+        ).scalars().all()
+        return {
+            card.position: card
+            for card in cards
+        }
 
 
 @pytest.mark.parametrize(
@@ -1117,6 +1197,7 @@ def test_decision_context_draw_pile_hides_main_card_value():
         assert context.legal_actions == [
             "DiscardDrawPileCard",
             "SingleCardReplace",
+            "MultiCardReplace",
         ]
         assert context.main_card is not None
         main_card_data = context.main_card.model_dump()
@@ -1147,7 +1228,10 @@ def test_decision_context_discard_pile_exposes_public_value():
         context = get_decision_context(fixture)
 
         assert context.decision_type == "HandleMainCard"
-        assert context.legal_actions == ["SingleCardReplace"]
+        assert context.legal_actions == [
+            "SingleCardReplace",
+            "MultiCardReplace",
+        ]
         assert context.main_card is not None
         assert context.main_card.model_dump() == {
             "source": "DiscardPile",
@@ -1355,3 +1439,968 @@ def test_timeout_not_applicable_after_round_left_playing():
             game_round = session.get(GameRound, fixture.game_round_id)
             assert game_round is not None
             assert game_round.state == "Settling"
+
+
+def test_multi_replace_success_freezes_then_commits_at_chosen_position():
+    with game_fixture(
+        acting_hand_values=(5, 5, 2, 3),
+        draw_pile_count=10,
+    ) as fixture:
+        outcome = multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [1, 0],
+        )
+        assert outcome.status == "Accepted"
+        assert outcome.replayed is False
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingPlacement"
+            assert active_turn.main_card_id == fixture.main_card_id
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == active_turn.id,
+                )
+            ).scalar_one()
+            assert replace_row.outcome == "Success"
+            assert replace_row.penalty_card_id is None
+            assert replace_row.main_card_side is None
+            assert replace_row.penalty_card_side is None
+            assert replace_row.new_card_position is None
+            assert replace_row.committed_at is None
+
+            selected_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.id.in_([
+                        uuid.UUID(card_id)
+                        for card_id in replace_row.selected_card_ids
+                    ])
+                )
+            ).scalars().all()
+            assert sorted(
+                card.position for card in selected_cards
+            ) == [0, 1]
+            assert all(card.location == "Hand" for card in selected_cards)
+            assert all(card.face_up is False for card in selected_cards)
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "PendingAction"
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 10
+
+        with Session(engine) as session:
+            other_user = session.get(
+                UserAccount,
+                fixture.account_by_seat[1],
+            )
+            assert other_user is not None
+            public_view = game.get_game_view(
+                session,
+                other_user,
+                fixture.game_session_id,
+            )
+            acting_view = next(
+                player
+                for player in public_view.players
+                if player.account_id == fixture.account_by_seat[0]
+            )
+            assert [card.position for card in acting_view.hand_cards] == [
+                0,
+                1,
+                2,
+                3,
+            ]
+            assert all(card.face_up is False for card in acting_view.hand_cards)
+            assert all(
+                "value" not in card.model_dump()
+                for card in acting_view.hand_cards
+            )
+            assert public_view.draw_pile.card_count == 10
+
+        context = get_decision_context(fixture)
+        assert context.decision_type == "HandleReplacePlacement"
+        assert context.legal_actions == ["ChooseNewCardPosition"]
+        assert context.replace_placement is not None
+        assert context.replace_placement.task == "ChooseNewCardPosition"
+        assert context.replace_placement.candidate_positions == [0, 1]
+        assert [
+            target.position for target in context.replace_targets
+        ] == [0, 1]
+        assert all(
+            "value" not in target.model_dump()
+            for target in context.replace_targets
+        )
+
+        decision_token = context.replace_placement.decision_token
+        completion = complete_placement(
+            fixture,
+            uuid.uuid4(),
+            decision_token,
+            {
+                "kind": "NewCardPosition",
+                "position": 1,
+            },
+        )
+        assert completion.status == "Accepted"
+        assert completion.replayed is False
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 7
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[0].ended_at is not None
+            assert turns[1].state == "AwaitingAction"
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.committed_at is not None
+            assert replace_row.new_card_position == 1
+
+            selected_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.id.in_([
+                        uuid.UUID(card_id)
+                        for card_id in replace_row.selected_card_ids
+                    ])
+                )
+            ).scalars().all()
+            assert all(card.location == "DiscardPile" for card in selected_cards)
+            assert all(card.face_up is True for card in selected_cards)
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "Hand"
+            assert main_card.owner_game_player_id == (
+                fixture.player_by_seat[fixture.acting_seat]
+            )
+            assert main_card.face_up is False
+            assert main_card.position == 0
+
+            remaining_hand = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [
+                card.position for card in remaining_hand
+            ] == [0, 1, 2]
+            assert [
+                card.id for card in remaining_hand
+            ] == [
+                main_card.id,
+                remaining_hand[1].id,
+                remaining_hand[2].id,
+            ]
+            assert remaining_hand[1].face_up is False
+            assert remaining_hand[2].face_up is False
+
+
+def test_multi_replace_two_card_mismatch_inserts_main_card_without_penalty():
+    with game_fixture(
+        acting_hand_values=(5, 7, 2, 3),
+        draw_pile_count=10,
+    ) as fixture:
+        assert multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1],
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingPlacement"
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == active_turn.id,
+                )
+            ).scalar_one()
+            assert replace_row.outcome == "Mismatch"
+            assert replace_row.penalty_card_id is None
+
+        context = get_decision_context(fixture)
+        assert context.decision_type == "HandleReplacePlacement"
+        assert context.legal_actions == ["ChooseMainCardSide"]
+        assert context.replace_placement is not None
+        assert context.replace_placement.task == "ChooseMainCardSide"
+        assert context.replace_placement.candidate_positions == []
+        assert context.replace_placement.main_card_side is None
+
+        completion = complete_placement(
+            fixture,
+            uuid.uuid4(),
+            context.replace_placement.decision_token,
+            {
+                "kind": "MainCardSide",
+                "side": "Left",
+            },
+        )
+        assert completion.status == "Accepted"
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.committed_at is not None
+            assert replace_row.main_card_side == "Left"
+            assert replace_row.penalty_card_id is None
+            assert replace_row.penalty_card_side is None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.position == 0
+            assert main_card.face_up is False
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [card.position for card in hand_cards] == [0, 1, 2, 3, 4]
+            assert [card.value for card in hand_cards] == [11, 5, 7, 2, 3]
+            assert hand_cards[1].face_up is True
+            assert hand_cards[2].face_up is True
+            assert hand_cards[3].face_up is False
+            assert hand_cards[4].face_up is False
+
+
+def test_multi_replace_three_card_mismatch_rotates_token_and_inserts_penalty():
+    with game_fixture(
+        acting_hand_values=(5, 7, 2, 3),
+        draw_pile_count=2,
+    ) as fixture:
+        assert multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1, 2],
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingPlacement"
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == active_turn.id,
+                )
+            ).scalar_one()
+            assert replace_row.outcome == "Mismatch"
+            assert replace_row.penalty_card_id is not None
+            assert replace_row.main_card_side is None
+            assert replace_row.penalty_card_side is None
+
+            penalty_card = session.get(GameCard, replace_row.penalty_card_id)
+            assert penalty_card is not None
+            assert penalty_card.location == "DrawPile"
+            assert penalty_card.face_up is False
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 2
+
+        first_context = get_decision_context(fixture)
+        assert first_context.replace_placement is not None
+        assert first_context.replace_placement.task == "ChooseMainCardSide"
+        first_token = first_context.replace_placement.decision_token
+
+        main_side_request_id = uuid.uuid4()
+        first_completion = complete_placement(
+            fixture,
+            main_side_request_id,
+            first_token,
+            {
+                "kind": "MainCardSide",
+                "side": "Right",
+            },
+        )
+        assert first_completion.status == "Accepted"
+
+        second_context = get_decision_context(fixture)
+        assert second_context.decision_type == "HandleReplacePlacement"
+        assert second_context.legal_actions == ["ChoosePenaltyCardSide"]
+        assert second_context.replace_placement is not None
+        assert second_context.replace_placement.task == "ChoosePenaltyCardSide"
+        assert second_context.replace_placement.main_card_side == "Right"
+        assert second_context.replace_placement.decision_token != first_token
+        second_token = second_context.replace_placement.decision_token
+
+        replay = complete_placement(
+            fixture,
+            main_side_request_id,
+            first_token,
+            {
+                "kind": "MainCardSide",
+                "side": "Right",
+            },
+        )
+        assert replay.status == "Accepted"
+        assert replay.replayed is True
+
+        stale = complete_placement(
+            fixture,
+            uuid.uuid4(),
+            first_token,
+            {
+                "kind": "PenaltyCardSide",
+                "side": "Left",
+            },
+        )
+        assert stale.status == "Rejected"
+        assert stale.reason == "REPLACE_DECISION_STALE"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingPlacement"
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == active_turn.id,
+                )
+            ).scalar_one()
+            assert replace_row.main_card_side == "Right"
+            assert replace_row.penalty_card_side is None
+            assert replace_row.committed_at is None
+
+        final_completion = complete_placement(
+            fixture,
+            uuid.uuid4(),
+            second_token,
+            {
+                "kind": "PenaltyCardSide",
+                "side": "Left",
+            },
+        )
+        assert final_completion.status == "Accepted"
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[0].extra_penalty_points == 0
+            assert turns[1].state == "AwaitingAction"
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.main_card_side == "Right"
+            assert replace_row.penalty_card_side == "Left"
+            assert replace_row.committed_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            penalty_card = session.get(GameCard, replace_row.penalty_card_id)
+            assert main_card is not None
+            assert penalty_card is not None
+            assert main_card.location == "Hand"
+            assert penalty_card.location == "Hand"
+            assert main_card.face_up is False
+            assert penalty_card.face_up is False
+            assert main_card.position == 5
+            assert penalty_card.position == 0
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [card.position for card in hand_cards] == [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+            ]
+            assert [card.value for card in hand_cards] == [
+                4,
+                5,
+                7,
+                2,
+                3,
+                11,
+            ]
+            assert [card.face_up for card in hand_cards] == [
+                False,
+                True,
+                True,
+                True,
+                False,
+                False,
+            ]
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 1
+
+
+def test_multi_replace_last_main_card_three_card_mismatch_applies_house_rule():
+    with game_fixture(
+        acting_hand_values=(5, 7, 2, 3),
+        draw_pile_count=0,
+    ) as fixture:
+        outcome = multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1, 2],
+        )
+        assert outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Settling"
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                )
+            ).scalars().all()
+            assert len(turns) == 1
+            assert turns[0].state == "Completed"
+            assert turns[0].ended_at is not None
+            assert turns[0].extra_penalty_points == 10
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.outcome == "Mismatch"
+            assert replace_row.penalty_card_id is None
+            assert replace_row.main_card_side is None
+            assert replace_row.penalty_card_side is None
+            assert replace_row.new_card_position is None
+            assert replace_row.committed_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.face_up is True
+            assert main_card.position == 1
+
+            selected_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.id.in_([
+                        uuid.UUID(card_id)
+                        for card_id in replace_row.selected_card_ids
+                    ])
+                )
+            ).scalars().all()
+            assert all(card.location == "Hand" for card in selected_cards)
+            assert all(card.face_up is True for card in selected_cards)
+            assert sorted(
+                card.position for card in selected_cards
+            ) == [0, 1, 2]
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert len(hand_cards) == 4
+            assert [card.value for card in hand_cards] == [5, 7, 2, 3]
+
+            active_turn_count = session.execute(
+                select(func.count()).select_from(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn_count == 0
+
+
+def test_timeout_awaiting_placement_success_defaults_to_leftmost_selected():
+    with game_fixture(
+        acting_hand_values=(2, 5, 5, 3),
+        draw_pile_count=10,
+    ) as fixture:
+        assert multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [2, 1],
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            expired_at = datetime.now(timezone.utc)
+            active_turn.started_at = (
+                expired_at - timedelta(seconds=120)
+            )
+            active_turn.deadline_at = (
+                expired_at - timedelta(seconds=1)
+            )
+            session.commit()
+
+        result = expire(fixture)
+        assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.new_card_position == 1
+            assert replace_row.committed_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "Hand"
+            assert main_card.position == 1
+            assert main_card.face_up is False
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [card.position for card in hand_cards] == [0, 1, 2]
+            assert [card.value for card in hand_cards] == [2, 11, 3]
+
+
+def test_timeout_awaiting_placement_penalty_uses_left_and_settles():
+    with game_fixture(
+        acting_hand_values=(5, 7, 2, 3),
+        draw_pile_count=1,
+    ) as fixture:
+        assert multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1, 2],
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == active_turn.id,
+                )
+            ).scalar_one()
+            penalty_card_id = replace_row.penalty_card_id
+            assert penalty_card_id is not None
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 1
+
+            expired_at = datetime.now(timezone.utc)
+            active_turn.started_at = (
+                expired_at - timedelta(seconds=120)
+            )
+            active_turn.deadline_at = (
+                expired_at - timedelta(seconds=1)
+            )
+            session.commit()
+
+        result = expire(fixture)
+        assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Settling"
+
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                )
+            ).scalars().all()
+            assert len(turns) == 1
+            assert turns[0].state == "Completed"
+            assert turns[0].extra_penalty_points == 0
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.main_card_side == "Left"
+            assert replace_row.penalty_card_side == "Left"
+            assert replace_row.committed_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            penalty_card = session.get(GameCard, penalty_card_id)
+            assert main_card is not None
+            assert penalty_card is not None
+            assert main_card.location == "Hand"
+            assert penalty_card.location == "Hand"
+            assert main_card.position == 1
+            assert penalty_card.position == 0
+            assert main_card.face_up is False
+            assert penalty_card.face_up is False
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [card.position for card in hand_cards] == [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+            ]
+            assert [card.face_up for card in hand_cards] == [
+                False,
+                False,
+                True,
+                True,
+                True,
+                False,
+            ]
+
+            draw_pile_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.location == "DrawPile",
+                )
+            ).scalar_one()
+            assert draw_pile_count == 0
+
+            active_turn_count = session.execute(
+                select(func.count()).select_from(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn_count == 0
+
+
+def test_multi_replace_replay_freezes_only_once():
+    with game_fixture(
+        acting_hand_values=(5, 5, 2, 3),
+        draw_pile_count=10,
+    ) as fixture:
+        request_id = uuid.uuid4()
+        first = multi_replace(fixture, request_id, [0, 1])
+        assert first.status == "Accepted"
+        assert first.replayed is False
+
+        first_context = get_decision_context(fixture)
+        assert first_context.replace_placement is not None
+        first_token = first_context.replace_placement.decision_token
+
+        second = multi_replace(fixture, request_id, [0, 1])
+        assert second.status == "Accepted"
+        assert second.replayed is True
+
+        second_context = get_decision_context(fixture)
+        assert second_context.replace_placement is not None
+        assert second_context.replace_placement.decision_token == first_token
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 6
+
+            replace_count = session.execute(
+                select(func.count()).select_from(GameTurnReplace).where(
+                    GameTurnReplace.game_session_id == fixture.game_session_id,
+                )
+            ).scalar_one()
+            assert replace_count == 1
+
+            request_count = session.execute(
+                select(func.count()).select_from(GameCommandRequest).where(
+                    GameCommandRequest.game_session_id == fixture.game_session_id,
+                    GameCommandRequest.request_id == request_id,
+                )
+            ).scalar_one()
+            assert request_count == 1
+
+
+def test_multi_replace_rejects_unknown_target_positions():
+    with game_fixture(
+        acting_hand_values=(5, 5, 2, 3),
+        draw_pile_count=10,
+    ) as fixture:
+        outcome = multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 9],
+        )
+        assert outcome.status == "Rejected"
+        assert outcome.reason == "INVALID_REPLACE_TARGETS"
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state_revision == 5
+
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert active_turn.state == "AwaitingCardDecision"
+
+            replace_count = session.execute(
+                select(func.count()).select_from(GameTurnReplace).where(
+                    GameTurnReplace.game_session_id == fixture.game_session_id,
+                )
+            ).scalar_one()
+            assert replace_count == 0
+
+
+def test_decision_context_omits_multi_replace_with_single_hand_card():
+    with game_fixture(draw_pile_count=10) as fixture:
+        with Session(engine) as session:
+            session.execute(
+                delete(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                    GameCard.position.in_([1, 2, 3]),
+                )
+            )
+            session.commit()
+
+        context = get_decision_context(fixture)
+        assert context.legal_actions == [
+            "DiscardDrawPileCard",
+            "SingleCardReplace",
+        ]
+
+        outcome = multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1],
+        )
+        assert outcome.status == "Rejected"
+        assert outcome.reason == "INVALID_REPLACE_TARGETS"
+
+
+def test_timeout_awaiting_placement_preserves_confirmed_main_side():
+    with game_fixture(
+        acting_hand_values=(5, 7, 2, 3),
+        draw_pile_count=2,
+    ) as fixture:
+        assert multi_replace(
+            fixture,
+            uuid.uuid4(),
+            [0, 1, 2],
+        ).status == "Accepted"
+
+        context = get_decision_context(fixture)
+        assert context.replace_placement is not None
+        assert context.replace_placement.task == "ChooseMainCardSide"
+
+        primary = complete_placement(
+            fixture,
+            uuid.uuid4(),
+            context.replace_placement.decision_token,
+            {
+                "kind": "MainCardSide",
+                "side": "Right",
+            },
+        )
+        assert primary.status == "Accepted"
+
+        with Session(engine) as session:
+            active_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            expired_at = datetime.now(timezone.utc)
+            active_turn.started_at = (
+                expired_at - timedelta(seconds=120)
+            )
+            active_turn.deadline_at = (
+                expired_at - timedelta(seconds=1)
+            )
+            session.commit()
+
+        result = expire(fixture)
+        assert result.status == "Transitioned"
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+
+            replace_row = session.execute(
+                select(GameTurnReplace).where(
+                    GameTurnReplace.game_turn_id == turns[0].id,
+                )
+            ).scalar_one()
+            assert replace_row.main_card_side == "Right"
+            assert replace_row.penalty_card_side == "Left"
+            assert replace_row.committed_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            penalty_card = session.get(GameCard, replace_row.penalty_card_id)
+            assert main_card is not None
+            assert penalty_card is not None
+            assert main_card.position == 5
+            assert penalty_card.position == 0
+
+            hand_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                ).order_by(GameCard.position)
+            ).scalars().all()
+            assert [card.value for card in hand_cards] == [4, 5, 7, 2, 3, 11]
+            assert [card.face_up for card in hand_cards] == [
+                False,
+                True,
+                True,
+                True,
+                False,
+                False,
+            ]

@@ -1,4 +1,4 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 from sqlalchemy import select, exists, update, func
 from datetime import datetime, timezone, timedelta
@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from app.models import (UserAccount, Room, RoomMember,
                         GameSession, GamePlayer, GameRound, GameCard,
-                        GameTurn)
+                        GameTurn, GameTurnReplace)
 from app.exc import exceptions
 from app.schemas import (GameStartResponse, InitialPeekResult,
                          InitialPeekCompleteResult, InitialPeekTimeoutResult,
@@ -18,7 +18,7 @@ from app.schemas import (GameStartResponse, InitialPeekResult,
                          DecisionContextView, DecisionTargetView,
                          DrawPileMainCardDecisionView,
                          DiscardPileMainCardDecisionView,
-                         GameTurnTimeoutResult)
+                         ReplacePlacementView, GameTurnTimeoutResult)
 from app.database import engine
 from app.services import auth, game_context
 from app.services.game_turn import advance_turn_after_completion
@@ -915,6 +915,517 @@ def _replace_hand_card_with_pending_main_card(
     game_turn.state = "Completed"
     game_turn.ended_at = completed_at
 
+def _get_game_turn_replace(
+    session: Session,
+    game_turn_id: UUID,
+)->GameTurnReplace | None:
+    return session.execute(
+        select(GameTurnReplace).where(
+            GameTurnReplace.game_turn_id == game_turn_id
+        )
+    ).scalar_one_or_none()
+
+def _get_player_hand_cards(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+)->list[GameCard]:
+    return session.execute(
+        select(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.owner_game_player_id == game_player.id,
+            GameCard.location == "Hand"
+        ).order_by(
+            GameCard.position
+        )
+    ).scalars().all()
+
+def _load_selected_replace_cards(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+    replace: GameTurnReplace,
+)->list[GameCard]:
+    try:
+        selected_ids = [
+            UUID(str(card_id))
+            for card_id in replace.selected_card_ids
+        ]
+    except (TypeError, ValueError) as exc:
+        raise exceptions.InvalidGameStateException() from exc
+
+    if len(selected_ids) < 2 or len(set(selected_ids)) != len(selected_ids):
+        raise exceptions.InvalidGameStateException()
+
+    selected_cards = session.execute(
+        select(GameCard).where(
+            GameCard.id.in_(selected_ids),
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.owner_game_player_id == game_player.id,
+            GameCard.location == "Hand"
+        )
+    ).scalars().all()
+    if len(selected_cards) != len(selected_ids):
+        raise exceptions.InvalidGameStateException()
+
+    return sorted(selected_cards, key=lambda card: card.position)
+
+def _insert_hand_card_at_side(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+    game_card: GameCard,
+    side: str,
+    face_up: bool,
+)->None:
+    hand_cards = _get_player_hand_cards(
+        session,
+        game_session,
+        game_round,
+        game_player
+    )
+
+    if side == "Left":
+        ordered_cards = [game_card] + hand_cards
+    elif side == "Right":
+        ordered_cards = hand_cards + [game_card]
+    else:
+        raise RuntimeError("Invalid replacement placement side")
+
+    game_card.location = "Hand"
+    game_card.owner_game_player_id = game_player.id
+    game_card.face_up = face_up
+
+    for position, hand_card in enumerate(ordered_cards):
+        hand_card.position = position
+
+def _mark_turn_completed(
+    game_turn: GameTurn,
+    completed_at: datetime,
+)->None:
+    game_turn.state = "Completed"
+    game_turn.ended_at = completed_at
+
+def _commit_multi_replace_success(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+    game_turn: GameTurn,
+    replace: GameTurnReplace,
+    selected_cards: list[GameCard],
+    main_card: GameCard,
+    completed_at: datetime,
+)->None:
+    chosen_position = replace.new_card_position
+    if (chosen_position is None or
+        chosen_position not in {
+            card.position
+            for card in selected_cards
+        }):
+        raise RuntimeError("Replacement position is not a selected old card")
+
+    selected_card_ids = {
+        card.id
+        for card in selected_cards
+    }
+    hand_cards = _get_player_hand_cards(
+        session,
+        game_session,
+        game_round,
+        game_player
+    )
+    ordered_cards = [
+        (card.position, card)
+        for card in hand_cards
+        if card.id not in selected_card_ids
+    ]
+    ordered_cards.append((chosen_position, main_card))
+    ordered_cards.sort(key=lambda item: item[0])
+
+    discard_position = _next_discard_pile_position(
+        session,
+        game_session,
+        game_round
+    )
+    for old_card in selected_cards:
+        old_card.location = "DiscardPile"
+        old_card.owner_game_player_id = None
+        old_card.face_up = True
+        old_card.position = discard_position
+        discard_position += 1
+
+    main_card.location = "Hand"
+    main_card.owner_game_player_id = game_player.id
+    main_card.face_up = (game_turn.main_card_source == "DiscardPile")
+
+    for position, (_, hand_card) in enumerate(ordered_cards):
+        hand_card.position = position
+
+    replace.committed_at = completed_at
+    _mark_turn_completed(game_turn, completed_at)
+
+def _commit_multi_replace_mismatch(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+    game_turn: GameTurn,
+    replace: GameTurnReplace,
+    selected_cards: list[GameCard],
+    main_card: GameCard,
+    completed_at: datetime,
+)->None:
+    if replace.main_card_side not in ("Left", "Right"):
+        raise RuntimeError("Replacement main card side is not resolved")
+
+    penalty_card: GameCard | None = None
+    if len(selected_cards) >= 3:
+        if replace.penalty_card_id is None:
+            raise RuntimeError("Mismatched replacement has no penalty card")
+        if replace.penalty_card_side not in ("Left", "Right"):
+            raise RuntimeError("Replacement penalty card side is not resolved")
+
+        penalty_card = session.get(
+            GameCard,
+            replace.penalty_card_id
+        )
+        if (penalty_card is None or
+            penalty_card.game_session_id != game_session.id or
+            penalty_card.game_round_id != game_round.id or
+            penalty_card.location != "DrawPile"):
+            raise RuntimeError("Replacement penalty card is not available")
+    elif replace.penalty_card_id is not None:
+        raise RuntimeError("Two-card mismatch cannot have a penalty card")
+
+    for old_card in selected_cards:
+        old_card.face_up = True
+
+    _insert_hand_card_at_side(
+        session,
+        game_session,
+        game_round,
+        game_player,
+        main_card,
+        replace.main_card_side,
+        face_up=(game_turn.main_card_source == "DiscardPile")
+    )
+
+    if penalty_card is not None:
+        _insert_hand_card_at_side(
+            session,
+            game_session,
+            game_round,
+            game_player,
+            penalty_card,
+            replace.penalty_card_side,
+            face_up=False
+        )
+
+    replace.committed_at = completed_at
+    _mark_turn_completed(game_turn, completed_at)
+
+def _commit_multi_replace_last_main_penalty(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_turn: GameTurn,
+    replace: GameTurnReplace,
+    selected_cards: list[GameCard],
+    main_card: GameCard,
+    completed_at: datetime,
+)->None:
+    for old_card in selected_cards:
+        old_card.face_up = True
+
+    main_card.location = "DiscardPile"
+    main_card.owner_game_player_id = None
+    main_card.face_up = True
+    main_card.position = _next_discard_pile_position(
+        session,
+        game_session,
+        game_round
+    )
+
+    game_turn.extra_penalty_points = 10
+    replace.committed_at = completed_at
+    _mark_turn_completed(game_turn, completed_at)
+
+def apply_multi_card_replace(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    positions: list[int],
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingCardDecision":
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    target_positions = sorted(positions)
+    if (len(target_positions) < 2 or
+        len(target_positions) > 4 or
+        len(set(target_positions)) != len(target_positions)):
+        raise exceptions.InvalidReplaceTargetsException()
+
+    hand_cards = session.execute(
+        select(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.owner_game_player_id == game_player.id,
+            GameCard.location == "Hand",
+            GameCard.position.in_(target_positions)
+        ).order_by(
+            GameCard.position
+        )
+    ).scalars().all()
+    if len(hand_cards) != len(target_positions):
+        raise exceptions.InvalidReplaceTargetsException()
+
+    main_card = _get_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn
+    )
+
+    outcome = (
+        "Success"
+        if len({card.value for card in hand_cards}) == 1
+        else "Mismatch"
+    )
+    draw_pile_count = session.execute(
+        select(func.count()).select_from(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "DrawPile"
+        )
+    ).scalar_one()
+
+    is_last_main_penalty = (
+        outcome == "Mismatch" and
+        len(hand_cards) >= 3 and
+        game_turn.main_card_source == "DrawPile" and
+        draw_pile_count == 0
+    )
+
+    penalty_card: GameCard | None = None
+    if (outcome == "Mismatch" and
+        len(hand_cards) >= 3 and
+        not is_last_main_penalty):
+        penalty_card = session.execute(
+            select(GameCard).where(
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.location == "DrawPile"
+            ).order_by(
+                GameCard.position
+            ).limit(1)
+        ).scalar_one_or_none()
+        if penalty_card is None:
+            raise exceptions.DrawPileExhaustedException()
+
+    replace = GameTurnReplace(
+        game_turn_id=game_turn.id,
+        game_session_id=game_session.id,
+        game_round_id=game_round.id,
+        main_card_id=main_card.id,
+        selected_card_ids=[
+            str(card.id)
+            for card in hand_cards
+        ],
+        outcome=outcome,
+    )
+    session.add(replace)
+
+    if is_last_main_penalty:
+        _commit_multi_replace_last_main_penalty(
+            session,
+            game_session,
+            game_round,
+            game_turn,
+            replace,
+            hand_cards,
+            main_card,
+            now
+        )
+    else:
+        if penalty_card is not None:
+            # Reserve the penalty card without moving it yet: changing its
+            # location now would leak the frozen mismatch through the public
+            # DrawPile count before the replacement is committed.
+            replace.penalty_card_id = penalty_card.id
+
+        game_turn.state = "AwaitingPlacement"
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def apply_complete_replace_placement(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    decision_token: UUID,
+    choice: dict,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingPlacement":
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    replace = _get_game_turn_replace(session, game_turn.id)
+    if (replace is None or
+        replace.game_session_id != game_session.id or
+        replace.game_round_id != game_round.id or
+        replace.committed_at is not None):
+        raise exceptions.InvalidGameStateException()
+    if replace.decision_token != decision_token:
+        raise exceptions.ReplaceDecisionTokenMismatchException()
+
+    selected_cards = _load_selected_replace_cards(
+        session,
+        game_session,
+        game_round,
+        game_player,
+        replace
+    )
+    main_card = _get_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn
+    )
+
+    choice_kind = choice.get("kind")
+
+    if replace.outcome == "Success":
+        if (choice_kind != "NewCardPosition" or
+            replace.new_card_position is not None):
+            raise exceptions.InvalidReplacePlacementException()
+
+        position = choice.get("position")
+        selected_positions = {
+            card.position
+            for card in selected_cards
+        }
+        if position not in selected_positions:
+            raise exceptions.InvalidReplacePlacementException()
+
+        replace.new_card_position = position
+        _commit_multi_replace_success(
+            session,
+            game_session,
+            game_round,
+            game_player,
+            game_turn,
+            replace,
+            selected_cards,
+            main_card,
+            now
+        )
+    else:
+        if choice_kind == "MainCardSide":
+            if replace.main_card_side is not None:
+                raise exceptions.InvalidReplacePlacementException()
+            if (len(selected_cards) >= 3 and
+                replace.penalty_card_id is None):
+                raise exceptions.InvalidGameStateException()
+
+            replace.main_card_side = choice.get("side")
+            if len(selected_cards) >= 3:
+                replace.decision_token = uuid4()
+            else:
+                _commit_multi_replace_mismatch(
+                    session,
+                    game_session,
+                    game_round,
+                    game_player,
+                    game_turn,
+                    replace,
+                    selected_cards,
+                    main_card,
+                    now
+                )
+        elif choice_kind == "PenaltyCardSide":
+            if (len(selected_cards) < 3 or
+                replace.main_card_side is None or
+                replace.penalty_card_side is not None or
+                replace.penalty_card_id is None):
+                raise exceptions.InvalidReplacePlacementException()
+
+            replace.penalty_card_side = choice.get("side")
+            _commit_multi_replace_mismatch(
+                session,
+                game_session,
+                game_round,
+                game_player,
+                game_turn,
+                replace,
+                selected_cards,
+                main_card,
+                now
+            )
+        else:
+            raise exceptions.InvalidReplacePlacementException()
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
 def apply_draw_from_drawpile(
     session: Session,
     user_account: UserAccount,
@@ -1286,6 +1797,7 @@ def get_decision_context(
 
         main_card_view = None
         replace_targets: list[DecisionTargetView] = []
+        replace_placement: ReplacePlacementView | None = None
 
         if game_turn.state == "AwaitingAction":
             legal_actions: list[str] = []
@@ -1332,9 +1844,13 @@ def get_decision_context(
                     "DiscardDrawPileCard",
                     "SingleCardReplace",
                 ]
+                if len(hand_cards) >= 2:
+                    legal_actions.append("MultiCardReplace")
                 main_card_view = DrawPileMainCardDecisionView()
             else:
                 legal_actions = ["SingleCardReplace"]
+                if len(hand_cards) >= 2:
+                    legal_actions.append("MultiCardReplace")
                 main_card_view = DiscardPileMainCardDecisionView(
                     value=main_card.value
                 )
@@ -1349,6 +1865,83 @@ def get_decision_context(
             ]
             decision_type = "HandleMainCard"
 
+        elif game_turn.state == "AwaitingPlacement":
+            if (game_turn.main_card_source is None or
+                game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+                raise exceptions.InvalidGameStateException()
+
+            main_card = _get_pending_main_card(
+                session,
+                game_session,
+                game_round,
+                game_turn
+            )
+            replace = _get_game_turn_replace(session, game_turn.id)
+            if (replace is None or
+                replace.game_session_id != game_session.id or
+                replace.game_round_id != game_round.id or
+                replace.committed_at is not None):
+                raise exceptions.InvalidGameStateException()
+
+            selected_cards = _load_selected_replace_cards(
+                session,
+                game_session,
+                game_round,
+                game_player,
+                replace
+            )
+            replace_targets = [
+                DecisionTargetView(
+                    owner_account_id=game_player.account_id,
+                    position=game_card.position,
+                    face_up=game_card.face_up
+                )
+                for game_card in selected_cards
+            ]
+
+            if game_turn.main_card_source == "DrawPile":
+                main_card_view = DrawPileMainCardDecisionView()
+            else:
+                main_card_view = DiscardPileMainCardDecisionView(
+                    value=main_card.value
+                )
+
+            if replace.outcome == "Success":
+                if replace.new_card_position is not None:
+                    raise exceptions.InvalidGameStateException()
+
+                legal_actions = ["ChooseNewCardPosition"]
+                replace_placement = ReplacePlacementView(
+                    decision_token=replace.decision_token,
+                    task="ChooseNewCardPosition",
+                    candidate_positions=[
+                        game_card.position
+                        for game_card in selected_cards
+                    ],
+                )
+            elif replace.outcome == "Mismatch":
+                if replace.main_card_side is None:
+                    legal_actions = ["ChooseMainCardSide"]
+                    replace_placement = ReplacePlacementView(
+                        decision_token=replace.decision_token,
+                        task="ChooseMainCardSide",
+                    )
+                elif (len(selected_cards) >= 3 and
+                      replace.penalty_card_id is not None and
+                      replace.penalty_card_side is None):
+                    legal_actions = ["ChoosePenaltyCardSide"]
+                    replace_placement = ReplacePlacementView(
+                        decision_token=replace.decision_token,
+                        task="ChoosePenaltyCardSide",
+                        main_card_side=replace.main_card_side,
+                    )
+                else:
+                    raise exceptions.InvalidGameStateException()
+            else:
+                raise exceptions.InvalidGameStateException()
+
+            decision_type = "HandleReplacePlacement"
+
         else:
             raise exceptions.InvalidGameStateException()
 
@@ -1362,6 +1955,7 @@ def get_decision_context(
             main_card=main_card_view,
             legal_actions=legal_actions,
             replace_targets=replace_targets,
+            replace_placement=replace_placement,
             deadline_at=game_turn.deadline_at,
             server_time=now,
             state_revision=game_session.state_revision,
@@ -1487,6 +2081,83 @@ def expire_game_turn(
                     leftmost_hand_card,
                     main_card,
                     now
+                )
+
+        elif game_turn.state == "AwaitingPlacement":
+            game_player = session.get(
+                GamePlayer,
+                game_turn.game_player_id
+            )
+            if (game_player is None or
+                game_player.game_session_id != game_session.id):
+                raise RuntimeError(
+                    "AwaitingPlacement Turn has no valid GamePlayer"
+                )
+
+            replace = _get_game_turn_replace(session, game_turn.id)
+            if (replace is None or
+                replace.game_session_id != game_session.id or
+                replace.game_round_id != game_round.id or
+                replace.committed_at is not None):
+                raise RuntimeError(
+                    "AwaitingPlacement Turn has no open Replace"
+                )
+
+            selected_cards = _load_selected_replace_cards(
+                session,
+                game_session,
+                game_round,
+                game_player,
+                replace
+            )
+            main_card = _get_pending_main_card(
+                session,
+                game_session,
+                game_round,
+                game_turn
+            )
+
+            if replace.outcome == "Success":
+                if replace.new_card_position is None:
+                    replace.new_card_position = selected_cards[0].position
+
+                _commit_multi_replace_success(
+                    session,
+                    game_session,
+                    game_round,
+                    game_player,
+                    game_turn,
+                    replace,
+                    selected_cards,
+                    main_card,
+                    now
+                )
+            elif replace.outcome == "Mismatch":
+                if replace.main_card_side is None:
+                    replace.main_card_side = "Left"
+
+                if len(selected_cards) >= 3:
+                    if replace.penalty_card_id is None:
+                        raise RuntimeError(
+                            "Mismatched replacement has no penalty card"
+                        )
+                    if replace.penalty_card_side is None:
+                        replace.penalty_card_side = "Left"
+
+                _commit_multi_replace_mismatch(
+                    session,
+                    game_session,
+                    game_round,
+                    game_player,
+                    game_turn,
+                    replace,
+                    selected_cards,
+                    main_card,
+                    now
+                )
+            else:
+                raise RuntimeError(
+                    "AwaitingPlacement Turn has invalid Replace outcome"
                 )
 
         else:

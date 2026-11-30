@@ -10,7 +10,11 @@ from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          InitialPeekCommandOutcome, InitialPeekCompleteCommandOutcome,
                          DrawPilePrivateViewCommandOutCome, TakeFromDiscardPileCommandOutcome,
                          SingleCardReplaceCommandOutcome, SingleCardReplaceCommandPayload,
-                         DiscardDrawPileCardCommandOutcome)
+                         DiscardDrawPileCardCommandOutcome,
+                         MultiCardReplaceCommandPayload,
+                         MultiCardReplaceCommandOutcome,
+                         CompleteReplacePlacementCommandPayload,
+                         CompleteReplacePlacementCommandOutcome)
 from app.services import game_context, game, game_turn, auth
 from app.exc import exceptions
 from app.database import engine
@@ -34,6 +38,21 @@ def normalize_command_payload(
         return SingleCardReplaceCommandPayload.model_validate(
             payload
         ).model_dump()
+    elif command_type == "MultiCardReplace":
+        validated_payload = MultiCardReplaceCommandPayload.model_validate(
+            payload
+        )
+        return {
+            "positions": sorted(validated_payload.positions)
+        }
+    elif command_type == "CompleteReplacePlacement":
+        validated_payload = CompleteReplacePlacementCommandPayload.model_validate(
+            payload
+        )
+        return {
+            "decision_token": str(validated_payload.decision_token),
+            "choice": validated_payload.choice.model_dump(mode="json"),
+        }
     raise ValueError("Unsupported command type")
 
 def get_command_request(
@@ -125,6 +144,9 @@ BUSINESS_REJECTIONS = {
     exceptions.NoDiscardPileException: "NO_DISCARDPILE",
     exceptions.InvalidReplaceTargetException: "INVALID_REPLACE_TARGET",
     exceptions.InvalidDiscardSourceException: "INVALID_DISCARD_SOURCE",
+    exceptions.InvalidReplaceTargetsException: "INVALID_REPLACE_TARGETS",
+    exceptions.ReplaceDecisionTokenMismatchException: "REPLACE_DECISION_STALE",
+    exceptions.InvalidReplacePlacementException: "INVALID_REPLACE_PLACEMENT",
 }
 
 def initial_peek_command(
@@ -867,4 +889,279 @@ def execute_single_card_replace_command(
             game_session_id,
             request_id,
             position
+        )
+
+def multi_card_replace_command(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    request_id: UUID,
+    positions: list[int],
+)->MultiCardReplaceCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "MultiCardReplace",
+            {"positions": positions}
+        )
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "MultiCardReplace",
+            payload
+        )
+
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "MultiCardReplace",
+                payload
+            ):
+                outcome = MultiCardReplaceCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = MultiCardReplaceCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = MultiCardReplaceCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason"),
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            resulting_turn = game.apply_multi_card_replace(
+                session,
+                user_account,
+                game_session_id,
+                positions
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return MultiCardReplaceCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        if resulting_turn.state == "Completed":
+            game_round = game_context.get_active_round(
+                session,
+                game_session_id
+            )
+            if game_round is None:
+                raise exceptions.InvalidGameStateException()
+
+            game_turn.advance_turn_after_completion(
+                session,
+                game_session,
+                game_round,
+                resulting_turn
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return MultiCardReplaceCommandOutcome(
+            status="Accepted",
+            replayed=False,
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_multi_card_replace_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    positions: list[int],
+)->MultiCardReplaceCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return multi_card_replace_command(
+            session,
+            user,
+            game_session_id,
+            request_id,
+            positions
+        )
+
+def complete_replace_placement_command(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    request_id: UUID,
+    decision_token: UUID,
+    choice: dict,
+)->CompleteReplacePlacementCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "CompleteReplacePlacement",
+            {
+                "decision_token": decision_token,
+                "choice": choice,
+            }
+        )
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "CompleteReplacePlacement",
+            payload
+        )
+
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "CompleteReplacePlacement",
+                payload
+            ):
+                outcome = CompleteReplacePlacementCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = CompleteReplacePlacementCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = CompleteReplacePlacementCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason"),
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            resulting_turn = game.apply_complete_replace_placement(
+                session,
+                user_account,
+                game_session_id,
+                decision_token,
+                choice
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return CompleteReplacePlacementCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        if resulting_turn.state == "Completed":
+            game_round = game_context.get_active_round(
+                session,
+                game_session_id
+            )
+            if game_round is None:
+                raise exceptions.InvalidGameStateException()
+
+            game_turn.advance_turn_after_completion(
+                session,
+                game_session,
+                game_round,
+                resulting_turn
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return CompleteReplacePlacementCommandOutcome(
+            status="Accepted",
+            replayed=False,
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_complete_replace_placement_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    decision_token: UUID,
+    choice: dict,
+)->CompleteReplacePlacementCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return complete_replace_placement_command(
+            session,
+            user,
+            game_session_id,
+            request_id,
+            decision_token,
+            choice
         )

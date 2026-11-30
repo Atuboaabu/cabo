@@ -112,3 +112,12 @@ class InvalidReplaceTargetException(Exception):
 
 class InvalidDiscardSourceException(Exception):
     pass
+
+class InvalidReplaceTargetsException(Exception):
+    pass
+
+class ReplaceDecisionTokenMismatchException(Exception):
+    pass
+
+class InvalidReplacePlacementException(Exception):
+    pass

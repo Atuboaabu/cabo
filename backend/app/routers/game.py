@@ -9,6 +9,9 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          TakeFromDiscardPileCommandRequest, TakeFromDiscardPileCommandOutcome,
                          SingleCardReplaceCommandRequest, SingleCardReplaceCommandOutcome,
                          DiscardDrawPileCardCommandRequest, DiscardDrawPileCardCommandOutcome,
+                         MultiCardReplaceCommandRequest, MultiCardReplaceCommandOutcome,
+                         CompleteReplacePlacementCommandRequest,
+                         CompleteReplacePlacementCommandOutcome,
                          DecisionContextView,)
 from app.depencicies import OriginCheckDep, SessionDep, ActiveUserDep
 from app.services import game_command, game
@@ -160,6 +163,63 @@ async def single_card_replace_command(
         game_session_id,
         body.request_id,
         body.position
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/multi-card-replace",
+    status_code=status.HTTP_200_OK,
+    response_model=MultiCardReplaceCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def multi_card_replace_command(
+    request: Request,
+    game_session_id: UUID,
+    body: MultiCardReplaceCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_multi_card_replace_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.positions
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/complete-replace-placement",
+    status_code=status.HTTP_200_OK,
+    response_model=CompleteReplacePlacementCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def complete_replace_placement_command(
+    request: Request,
+    game_session_id: UUID,
+    body: CompleteReplacePlacementCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_complete_replace_placement_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.decision_token,
+        body.choice.model_dump(mode="json")
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
