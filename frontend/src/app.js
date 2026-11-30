@@ -248,9 +248,12 @@ function realRoomPanel(){
      body:'<p>服务器尚未确认房间访问权限，目前不展示成员。</p><p class="hint">如查询失败，请点击「刷新房间」。网络错误并不代表房间已解散。</p>',
      actions:btn('刷新房间','realRoomRefresh','primary',waiting||realBusy)+btn('退出登录','realLogout','outline',realBusy)}))+'</section>';
  }
- return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">房间</span><h2>房间大厅</h2></div></div>'+pending+error
- +'<div class="lobby-grid"><article class="paper-card"><div class="card-symbol">♤</div><h3>创建房间</h3><p>通过真实账号向服务器创建房间。</p><button type="button" class="primary full" data-action="realRoomCreate" '+(waiting?'disabled':'')+'>创建房间</button></article><article class="paper-card"><div class="card-symbol">♧</div><h3>加入房间</h3><form id="real-room-join-form"><label>六位房间码<input name="roomCode" maxlength="6" minlength="6" required autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="例如 ABC234" value="'+esc(room.joinCode)+'" '+(waiting?'disabled':'')+'></label><button type="submit" class="primary full" '+(waiting?'disabled':'')+'>加入房间</button></form></article></div></section>';
- +'</section>';
+ return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>房间大厅</h2><p class="hint">加入朋友的牌桌，或自己开一桌。</p></div></div>'+pending+error
+ +'<div class="paper-card lobby-entry">'
+ +'<div class="lobby-zone lobby-join"><span class="lobby-suit" aria-hidden="true">♧</span><h3>有桌号？直接入座</h3><p>输入朋友给你的六位房间码。</p><form id="real-room-join-form" class="lobby-join-form"><label for="real-room-code">六位房间码</label><input id="real-room-code" class="lobby-code-input" name="roomCode" maxlength="6" minlength="6" required autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ABC234" value="'+esc(room.joinCode)+'" '+(waiting?'disabled':'')+'><button type="submit" class="gold full" '+(waiting?'disabled':'')+'>加入房间</button></form></div>'
+ +'<div class="lobby-divider" aria-hidden="true"><span>或</span></div>'
+ +'<div class="lobby-zone lobby-create"><span class="lobby-suit" aria-hidden="true">♤</span><h3>开一桌</h3><p>成为房主，邀请 1–3 位朋友，2–4 人即可开局。</p><button type="button" class="outline full" data-action="realRoomCreate" '+(waiting?'disabled':'')+'>创建房间</button></div>'
+ +'</div></section>';
 }
 // WebSocket notifications update only the real Room area, leaving the
 // account header, dialogs, scroll position and other controls untouched.
@@ -314,7 +317,7 @@ function renderSilentRoom(){
  return true;
 }
 function realAccountPage(){
- return shell('<section class="dashboard real-account-page"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div>'+realRoomPanel()+'<article class="paper-card account-card"><h2>账号信息</h2><div class="data-line"><span>昵称</span><strong>'+esc(realAccount.username)+'</strong></div><div class="data-line"><span>邮箱</span><strong>'+esc(realAccount.email)+'</strong></div><p id="real-auth-feedback" class="hint form-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p><div class="button-row"><button type="button" class="primary" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button>'+btn('进入本地 Mock 演示','enterDemo','outline',realBusy)+'</div><p class="hint">Mock 演示使用独立的本地演示身份，不会使用当前真实账号加入房间。</p></article></section>','dashboard-main');
+ return shell('<section class="dashboard real-account-page"><div class="account-hero"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div><aside class="account-strip" aria-label="账号信息"><div class="account-strip-main"><div class="avatar" aria-hidden="true">'+esc(realAccount.username[0]||'?')+'</div><div class="account-strip-copy"><strong>'+esc(realAccount.username)+'</strong><small>'+esc(realAccount.email)+'</small></div><div class="account-strip-actions"><button type="button" class="primary small" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button>'+btn('进入本地 Mock 演示','enterDemo','outline small',realBusy)+'</div></div><p id="real-auth-feedback" class="hint form-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p><p class="hint account-strip-note">Mock 演示使用独立的本地演示身份，不会以真实账号加入房间。</p></aside></div>'+realRoomPanel()+'</section>','dashboard-main');
 }
 function realAuthLoading(){
  return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在检查登录状态…</h2><p class="subtitle" role="status">正在通过服务器恢复会话。</p><p class="hint">此操作只读取账号状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
