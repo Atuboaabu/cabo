@@ -121,3 +121,24 @@ class ReplaceDecisionTokenMismatchException(Exception):
 
 class InvalidReplacePlacementException(Exception):
     pass
+
+class InvalidAbilityCardException(Exception):
+    pass
+
+class NoLegalAbilityTargetException(Exception):
+    pass
+
+class AbilityDecisionTokenMismatchException(Exception):
+    pass
+
+class InvalidAbilityTargetException(Exception):
+    pass
+
+class AbilityWindowExpiredException(Exception):
+    pass
+
+class AbilityUndoNotAllowedException(Exception):
+    pass
+
+class AbilityUndoDiscardChangedException(Exception):
+    pass

@@ -14,7 +14,15 @@ from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          MultiCardReplaceCommandPayload,
                          MultiCardReplaceCommandOutcome,
                          CompleteReplacePlacementCommandPayload,
-                         CompleteReplacePlacementCommandOutcome)
+                         CompleteReplacePlacementCommandOutcome,
+                         DiscardDrawPileCardWithAbilityCommandPayload,
+                         DiscardDrawPileCardWithAbilityCommandOutcome,
+                         ConfirmAbilityTargetCommandPayload,
+                         ConfirmAbilityTargetCommandOutcome,
+                         EndAbilityCommandPayload,
+                         EndAbilityCommandOutcome,
+                         UndoAbilityDiscardCommandPayload,
+                         UndoAbilityDiscardCommandOutcome)
 from app.services import game_context, game, game_turn, auth
 from app.exc import exceptions
 from app.database import engine
@@ -52,6 +60,27 @@ def normalize_command_payload(
         return {
             "decision_token": str(validated_payload.decision_token),
             "choice": validated_payload.choice.model_dump(mode="json"),
+        }
+    elif command_type == "DiscardDrawPileCardWithAbility":
+        return DiscardDrawPileCardWithAbilityCommandPayload.model_validate(
+            payload
+        ).model_dump()
+    elif command_type == "ConfirmAbilityTarget":
+        validated_payload = ConfirmAbilityTargetCommandPayload.model_validate(
+            payload
+        )
+        return {
+            "decision_token": str(validated_payload.decision_token),
+            "target": validated_payload.target.model_dump(mode="json"),
+        }
+    elif command_type in ("EndAbility", "UndoAbilityDiscard"):
+        validated_payload = (
+            EndAbilityCommandPayload.model_validate(payload)
+            if command_type == "EndAbility"
+            else UndoAbilityDiscardCommandPayload.model_validate(payload)
+        )
+        return {
+            "decision_token": str(validated_payload.decision_token),
         }
     raise ValueError("Unsupported command type")
 
@@ -147,6 +176,13 @@ BUSINESS_REJECTIONS = {
     exceptions.InvalidReplaceTargetsException: "INVALID_REPLACE_TARGETS",
     exceptions.ReplaceDecisionTokenMismatchException: "REPLACE_DECISION_STALE",
     exceptions.InvalidReplacePlacementException: "INVALID_REPLACE_PLACEMENT",
+    exceptions.InvalidAbilityCardException: "INVALID_ABILITY_CARD",
+    exceptions.NoLegalAbilityTargetException: "NO_LEGAL_ABILITY_TARGET",
+    exceptions.AbilityDecisionTokenMismatchException: "ABILITY_DECISION_STALE",
+    exceptions.InvalidAbilityTargetException: "INVALID_ABILITY_TARGET",
+    exceptions.AbilityWindowExpiredException: "ABILITY_WINDOW_EXPIRED",
+    exceptions.AbilityUndoNotAllowedException: "ABILITY_UNDO_NOT_ALLOWED",
+    exceptions.AbilityUndoDiscardChangedException: "ABILITY_UNDO_DISCARD_CHANGED",
 }
 
 def initial_peek_command(
@@ -1164,4 +1200,512 @@ def execute_complete_replace_placement_command(
             request_id,
             decision_token,
             choice
+        )
+
+def discard_draw_pile_card_with_ability_command(
+    session: Session,
+    game_session_id: UUID,
+    user_account: UserAccount,
+    request_id: UUID,
+    ability: str,
+)->DiscardDrawPileCardWithAbilityCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "DiscardDrawPileCardWithAbility",
+            {"ability": ability}
+        )
+
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "DiscardDrawPileCardWithAbility",
+            payload
+        )
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "DiscardDrawPileCardWithAbility",
+                payload
+            ):
+                outcome = DiscardDrawPileCardWithAbilityCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = DiscardDrawPileCardWithAbilityCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = DiscardDrawPileCardWithAbilityCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason")
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            game.apply_discard_draw_pile_card_with_ability(
+                session,
+                user_account,
+                game_session_id,
+                ability
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return DiscardDrawPileCardWithAbilityCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return DiscardDrawPileCardWithAbilityCommandOutcome(
+            status="Accepted",
+            replayed=False
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_discard_draw_pile_card_with_ability_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    ability: str,
+)->DiscardDrawPileCardWithAbilityCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return discard_draw_pile_card_with_ability_command(
+            session,
+            game_session_id,
+            user,
+            request_id,
+            ability
+        )
+
+def confirm_ability_target_command(
+    session: Session,
+    game_session_id: UUID,
+    user_account: UserAccount,
+    request_id: UUID,
+    decision_token: UUID,
+    target: dict,
+)->ConfirmAbilityTargetCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "ConfirmAbilityTarget",
+            {
+                "decision_token": decision_token,
+                "target": target,
+            }
+        )
+
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "ConfirmAbilityTarget",
+            payload
+        )
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "ConfirmAbilityTarget",
+                payload
+            ):
+                outcome = ConfirmAbilityTargetCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = ConfirmAbilityTargetCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = ConfirmAbilityTargetCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason")
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            resulting_turn = game.apply_confirm_ability_target(
+                session,
+                user_account,
+                game_session_id,
+                decision_token,
+                target
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return ConfirmAbilityTargetCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        if resulting_turn.state == "Completed":
+            game_round = game_context.get_active_round(
+                session,
+                game_session_id
+            )
+            if game_round is None:
+                raise exceptions.InvalidGameStateException()
+
+            game_turn.advance_turn_after_completion(
+                session,
+                game_session,
+                game_round,
+                resulting_turn
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return ConfirmAbilityTargetCommandOutcome(
+            status="Accepted",
+            replayed=False
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_confirm_ability_target_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    decision_token: UUID,
+    target: dict,
+)->ConfirmAbilityTargetCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return confirm_ability_target_command(
+            session,
+            game_session_id,
+            user,
+            request_id,
+            decision_token,
+            target
+        )
+
+def end_ability_command(
+    session: Session,
+    game_session_id: UUID,
+    user_account: UserAccount,
+    request_id: UUID,
+    decision_token: UUID,
+)->EndAbilityCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "EndAbility",
+            {"decision_token": decision_token}
+        )
+
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "EndAbility",
+            payload
+        )
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "EndAbility",
+                payload
+            ):
+                outcome = EndAbilityCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = EndAbilityCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = EndAbilityCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason")
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            resulting_turn = game.apply_end_ability(
+                session,
+                user_account,
+                game_session_id,
+                decision_token
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return EndAbilityCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        game_round = game_context.get_active_round(
+            session,
+            game_session_id
+        )
+        if game_round is None:
+            raise exceptions.InvalidGameStateException()
+
+        game_turn.advance_turn_after_completion(
+            session,
+            game_session,
+            game_round,
+            resulting_turn
+        )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return EndAbilityCommandOutcome(
+            status="Accepted",
+            replayed=False
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_end_ability_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    decision_token: UUID,
+)->EndAbilityCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return end_ability_command(
+            session,
+            game_session_id,
+            user,
+            request_id,
+            decision_token
+        )
+
+def undo_ability_discard_command(
+    session: Session,
+    game_session_id: UUID,
+    user_account: UserAccount,
+    request_id: UUID,
+    decision_token: UUID,
+)->UndoAbilityDiscardCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "UndoAbilityDiscard",
+            {"decision_token": decision_token}
+        )
+
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "UndoAbilityDiscard",
+            payload
+        )
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "UndoAbilityDiscard",
+                payload
+            ):
+                outcome = UndoAbilityDiscardCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = UndoAbilityDiscardCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = UndoAbilityDiscardCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason")
+                )
+
+            session.commit()
+            return outcome
+
+        try:
+            game.apply_undo_ability_discard(
+                session,
+                user_account,
+                game_session_id,
+                decision_token
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return UndoAbilityDiscardCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {}
+        session.commit()
+
+        return UndoAbilityDiscardCommandOutcome(
+            status="Accepted",
+            replayed=False
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_undo_ability_discard_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+    decision_token: UUID,
+)->UndoAbilityDiscardCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return undo_ability_discard_command(
+            session,
+            game_session_id,
+            user,
+            request_id,
+            decision_token
         )

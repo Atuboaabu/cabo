@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from app.models import (UserAccount, Room, RoomMember,
                         GameSession, GamePlayer, GameRound, GameCard,
-                        GameTurn, GameTurnReplace)
+                        GameTurn, GameTurnReplace, GameTurnAbility)
 from app.exc import exceptions
 from app.schemas import (GameStartResponse, InitialPeekResult,
                          InitialPeekCompleteResult, InitialPeekTimeoutResult,
@@ -18,18 +18,29 @@ from app.schemas import (GameStartResponse, InitialPeekResult,
                          DecisionContextView, DecisionTargetView,
                          DrawPileMainCardDecisionView,
                          DiscardPileMainCardDecisionView,
-                         ReplacePlacementView, GameTurnTimeoutResult)
+                         ReplacePlacementView, GameTurnTimeoutResult,
+                         PublicAbilityView, AbilityTargetContextView,
+                         AbilityRevealContextView, AbilityRevealView)
 from app.database import engine
 from app.services import auth, game_context
 from app.services.game_turn import advance_turn_after_completion
 from app.game_logic import (build_cabo_deck, shuffle_deck, deal_initial_cards,
-                            INITIAL_PEEK_DURATION_SECONDS, TURN_DURATION_SECONDS)
-from app.database import engine
+                            INITIAL_PEEK_DURATION_SECONDS, TURN_DURATION_SECONDS,
+                            PEEK_SPY_DURATION_SECONDS)
 
 ROUND_STATE_TO_LEGACY_PHASE = {
     "InitialReveal": "InitialPeek",
     "Playing": "PlayerTurn",
     "Settling": "Settling",
+}
+
+ABILITY_BY_CARD_VALUE = {
+    7: "Peek",
+    8: "Peek",
+    9: "Spy",
+    10: "Spy",
+    11: "Swap",
+    12: "Swap",
 }
 
 def validate_start_game(
@@ -636,6 +647,7 @@ def get_game_view(
         )
         
         active_turn_view: ActiveTurnView | None = None
+        active_ability_view: PublicAbilityView | None = None
         game_turn = session.execute(
             select(GameTurn).where(
                 GameTurn.game_session_id==game_session_id,
@@ -665,6 +677,41 @@ def get_game_view(
                 started_at=game_turn.started_at,
                 deadline_at=game_turn.deadline_at
             )
+
+            if game_turn.state == "AwaitingRevealConfirmation":
+                ability = _get_active_game_turn_ability(
+                    session,
+                    game_turn.id
+                )
+                if (ability is None or
+                    ability.game_session_id != game_session_id or
+                    ability.game_round_id != game_round.id or
+                    ability.ability_type not in ("Peek", "Spy") or
+                    ability.confirmed_at is None or
+                    ability.target_card_id is None):
+                    raise exceptions.InvalidGameStateException()
+
+                target_row = session.execute(
+                    select(GameCard, GamePlayer).join(
+                        GamePlayer,
+                        GameCard.owner_game_player_id == GamePlayer.id
+                    ).where(
+                        GameCard.id == ability.target_card_id,
+                        GameCard.game_session_id == game_session_id,
+                        GameCard.game_round_id == game_round.id,
+                        GameCard.location == "Hand",
+                        GamePlayer.game_session_id == game_session_id
+                    )
+                ).one_or_none()
+                if target_row is None:
+                    raise exceptions.InvalidGameStateException()
+                target_card, target_owner = target_row
+
+                active_ability_view = PublicAbilityView(
+                    ability_type=ability.ability_type,
+                    target_owner_account_id=target_owner.account_id,
+                    target_position=target_card.position
+                )
         elif game_round.state == "Settling":
             if game_turn is not None:
                 raise exceptions.InvalidGameStateException()
@@ -681,6 +728,7 @@ def get_game_view(
             draw_pile=draw_pile_view,
             discard_pile=discard_pile_view,
             active_turn=active_turn_view,
+            active_ability=active_ability_view,
             initial_peek_deadline_at=(
                 game_round.initial_peek_deadline_at
                 if game_round.state == "InitialReveal"
@@ -941,6 +989,216 @@ def _get_player_hand_cards(
             GameCard.position
         )
     ).scalars().all()
+
+def _get_active_game_turn_ability(
+    session: Session,
+    game_turn_id: UUID,
+)->GameTurnAbility | None:
+    return session.execute(
+        select(GameTurnAbility).where(
+            GameTurnAbility.game_turn_id == game_turn_id,
+            GameTurnAbility.ended_at.is_(None)
+        )
+    ).scalar_one_or_none()
+
+def _get_ability_deadline(
+    now: datetime,
+    game_turn: GameTurn,
+    ability_type: str,
+)->datetime:
+    if ability_type in ("Peek", "Spy"):
+        return min(
+            now + timedelta(seconds=PEEK_SPY_DURATION_SECONDS),
+            game_turn.deadline_at
+        )
+    return game_turn.deadline_at
+
+def _get_hand_cards_with_players(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+)->list[tuple[GameCard, GamePlayer]]:
+    rows = session.execute(
+        select(GameCard, GamePlayer).join(
+            GamePlayer,
+            GameCard.owner_game_player_id == GamePlayer.id
+        ).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "Hand",
+            GamePlayer.game_session_id == game_session.id
+        ).order_by(
+            GamePlayer.seat_index,
+            GameCard.position
+        )
+    ).all()
+    return [
+        (game_card, game_player)
+        for game_card, game_player in rows
+    ]
+
+def _get_game_player_by_account_id(
+    session: Session,
+    game_session: GameSession,
+    account_id: UUID,
+)->GamePlayer | None:
+    return session.execute(
+        select(GamePlayer).where(
+            GamePlayer.game_session_id == game_session.id,
+            GamePlayer.account_id == account_id
+        )
+    ).scalar_one_or_none()
+
+def _get_hand_card_at_position(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_player: GamePlayer,
+    position: int,
+)->GameCard | None:
+    return session.execute(
+        select(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.owner_game_player_id == game_player.id,
+            GameCard.location == "Hand",
+            GameCard.position == position
+        )
+    ).scalar_one_or_none()
+
+def _get_top_discard_card(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+)->GameCard | None:
+    return session.execute(
+        select(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "DiscardPile"
+        ).order_by(
+            GameCard.position.desc()
+        ).limit(1)
+    ).scalar_one_or_none()
+
+def _has_legal_ability_target(
+    hand_cards_with_players: list[tuple[GameCard, GamePlayer]],
+    actor_player_id: UUID,
+    ability_type: str,
+)->bool:
+    own_cards = [
+        game_card
+        for game_card, game_player in hand_cards_with_players
+        if game_player.id == actor_player_id
+    ]
+    other_cards = [
+        game_card
+        for game_card, game_player in hand_cards_with_players
+        if game_player.id != actor_player_id
+    ]
+
+    if ability_type == "Peek":
+        return any(not game_card.face_up for game_card in own_cards)
+    if ability_type == "Spy":
+        return any(not game_card.face_up for game_card in other_cards)
+    if ability_type == "Swap":
+        return bool(own_cards) and bool(other_cards)
+    return False
+
+def _build_ability_target_views(
+    hand_cards_with_players: list[tuple[GameCard, GamePlayer]],
+    actor_player_id: UUID,
+)->tuple[
+    list[DecisionTargetView],
+    list[DecisionTargetView],
+    list[DecisionTargetView],
+    list[DecisionTargetView],
+]:
+    def target_view(
+        game_card: GameCard,
+        game_player: GamePlayer,
+    )->DecisionTargetView:
+        return DecisionTargetView(
+            owner_account_id=game_player.account_id,
+            position=game_card.position,
+            face_up=game_card.face_up
+        )
+
+    peek_candidates = [
+        target_view(game_card, game_player)
+        for game_card, game_player in hand_cards_with_players
+        if (game_player.id == actor_player_id and not game_card.face_up)
+    ]
+    spy_candidates = [
+        target_view(game_card, game_player)
+        for game_card, game_player in hand_cards_with_players
+        if (game_player.id != actor_player_id and not game_card.face_up)
+    ]
+    swap_own_candidates = [
+        target_view(game_card, game_player)
+        for game_card, game_player in hand_cards_with_players
+        if game_player.id == actor_player_id
+    ]
+    swap_other_candidates = [
+        target_view(game_card, game_player)
+        for game_card, game_player in hand_cards_with_players
+        if game_player.id != actor_player_id
+    ]
+    return (
+        peek_candidates,
+        spy_candidates,
+        swap_own_candidates,
+        swap_other_candidates
+    )
+
+def _can_undo_ability_discard(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    game_turn: GameTurn,
+    ability: GameTurnAbility,
+    now: datetime,
+)->bool:
+    if (ability.ability_type not in ("Peek", "Spy") or
+        ability.confirmed_at is not None or
+        ability.target_card_id is not None or
+        ability.ability_deadline_at <= now or
+        game_turn.deadline_at <= now or
+        game_turn.main_card_id != ability.source_card_id or
+        game_turn.main_card_source != "DrawPile"):
+        return False
+
+    has_undone_ability = session.execute(
+        select(
+            exists().where(
+                GameTurnAbility.game_turn_id == game_turn.id,
+                GameTurnAbility.undone_at.is_not(None)
+            )
+        )
+    ).scalar_one()
+    if has_undone_ability:
+        return False
+
+    source_card = session.execute(
+        select(GameCard).where(
+            GameCard.id == ability.source_card_id,
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "DiscardPile"
+        )
+    ).scalar_one_or_none()
+    if source_card is None:
+        return False
+
+    top_discard_card = _get_top_discard_card(
+        session,
+        game_session,
+        game_round
+    )
+    return (
+        top_discard_card is not None and
+        top_discard_card.id == ability.source_card_id
+    )
 
 def _load_selected_replace_cards(
     session: Session,
@@ -1750,6 +2008,499 @@ def apply_discard_draw_pile_card(
     session.flush()
     return game_turn
 
+def apply_discard_draw_pile_card_with_ability(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    ability_type: str,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingCardDecision":
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+    if (game_turn.main_card_source is None or
+        game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+        raise exceptions.InvalidGameStateException()
+    if game_turn.main_card_source != "DrawPile":
+        raise exceptions.InvalidDiscardSourceException()
+
+    main_card = _get_pending_main_card(
+        session,
+        game_session,
+        game_round,
+        game_turn
+    )
+    if ABILITY_BY_CARD_VALUE.get(main_card.value) != ability_type:
+        raise exceptions.InvalidAbilityCardException()
+
+    hand_cards_with_players = _get_hand_cards_with_players(
+        session,
+        game_session,
+        game_round
+    )
+    if not _has_legal_ability_target(
+        hand_cards_with_players,
+        game_player.id,
+        ability_type
+    ):
+        raise exceptions.NoLegalAbilityTargetException()
+
+    last_sequence = session.execute(
+        select(func.max(GameTurnAbility.sequence)).where(
+            GameTurnAbility.game_turn_id == game_turn.id
+        )
+    ).scalar_one_or_none()
+
+    ability = GameTurnAbility(
+        game_turn_id=game_turn.id,
+        game_session_id=game_session.id,
+        game_round_id=game_round.id,
+        sequence=(last_sequence or 0) + 1,
+        ability_type=ability_type,
+        source_card_id=main_card.id,
+        decision_token=uuid4(),
+        ability_deadline_at=_get_ability_deadline(
+            now,
+            game_turn,
+            ability_type
+        ),
+    )
+    session.add(ability)
+
+    main_card.location = "DiscardPile"
+    main_card.owner_game_player_id = None
+    main_card.face_up = True
+    main_card.position = _next_discard_pile_position(
+        session,
+        game_session,
+        game_round
+    )
+
+    game_turn.state = "AwaitingAbilityTarget"
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def apply_confirm_ability_target(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    decision_token: UUID,
+    target: dict,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state != "AwaitingAbilityTarget":
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    ability = _get_active_game_turn_ability(session, game_turn.id)
+    if (ability is None or
+        ability.game_session_id != game_session.id or
+        ability.game_round_id != game_round.id):
+        raise exceptions.InvalidGameStateException()
+    if ability.decision_token != decision_token:
+        raise exceptions.AbilityDecisionTokenMismatchException()
+    if ability.ability_deadline_at <= now:
+        raise exceptions.AbilityWindowExpiredException()
+
+    target_kind = target.get("kind")
+
+    if ability.ability_type == "Peek":
+        if target_kind != "PeekTarget":
+            raise exceptions.InvalidAbilityTargetException()
+
+        target_card = _get_hand_card_at_position(
+            session,
+            game_session,
+            game_round,
+            game_player,
+            target.get("position")
+        )
+        if target_card is None or target_card.face_up:
+            raise exceptions.InvalidAbilityTargetException()
+
+        ability.target_card_id = target_card.id
+        ability.confirmed_at = now
+        game_turn.state = "AwaitingRevealConfirmation"
+
+    elif ability.ability_type == "Spy":
+        if target_kind != "SpyTarget":
+            raise exceptions.InvalidAbilityTargetException()
+
+        try:
+            owner_account_id = UUID(str(target.get("owner_account_id")))
+        except (TypeError, ValueError) as exc:
+            raise exceptions.InvalidAbilityTargetException() from exc
+        target_owner = _get_game_player_by_account_id(
+            session,
+            game_session,
+            owner_account_id
+        )
+        if (target_owner is None or
+            target_owner.id == game_player.id):
+            raise exceptions.InvalidAbilityTargetException()
+
+        target_card = _get_hand_card_at_position(
+            session,
+            game_session,
+            game_round,
+            target_owner,
+            target.get("position")
+        )
+        if target_card is None or target_card.face_up:
+            raise exceptions.InvalidAbilityTargetException()
+
+        ability.target_card_id = target_card.id
+        ability.confirmed_at = now
+        game_turn.state = "AwaitingRevealConfirmation"
+
+    elif ability.ability_type == "Swap":
+        if target_kind != "SwapTargets":
+            raise exceptions.InvalidAbilityTargetException()
+
+        own_card = _get_hand_card_at_position(
+            session,
+            game_session,
+            game_round,
+            game_player,
+            target.get("own_position")
+        )
+        try:
+            other_owner_account_id = UUID(
+                str(target.get("other_owner_account_id"))
+            )
+        except (TypeError, ValueError) as exc:
+            raise exceptions.InvalidAbilityTargetException() from exc
+        other_player = _get_game_player_by_account_id(
+            session,
+            game_session,
+            other_owner_account_id
+        )
+        if (own_card is None or
+            other_player is None or
+            other_player.id == game_player.id):
+            raise exceptions.InvalidAbilityTargetException()
+
+        other_card = _get_hand_card_at_position(
+            session,
+            game_session,
+            game_round,
+            other_player,
+            target.get("other_position")
+        )
+        if other_card is None or other_card.id == own_card.id:
+            raise exceptions.InvalidAbilityTargetException()
+
+        own_owner_id = own_card.owner_game_player_id
+        own_position = own_card.position
+        own_card.owner_game_player_id = other_card.owner_game_player_id
+        own_card.position = other_card.position
+        other_card.owner_game_player_id = own_owner_id
+        other_card.position = own_position
+
+        ability.target_card_id = own_card.id
+        ability.secondary_target_card_id = other_card.id
+        ability.confirmed_at = now
+        ability.ended_at = now
+        _mark_turn_completed(game_turn, now)
+
+    else:
+        raise exceptions.InvalidGameStateException()
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def apply_end_ability(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    decision_token: UUID,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state not in (
+        "AwaitingAbilityTarget",
+        "AwaitingRevealConfirmation"
+    ):
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    ability = _get_active_game_turn_ability(session, game_turn.id)
+    if (ability is None or
+        ability.game_session_id != game_session.id or
+        ability.game_round_id != game_round.id):
+        raise exceptions.InvalidGameStateException()
+    if ability.decision_token != decision_token:
+        raise exceptions.AbilityDecisionTokenMismatchException()
+    if ability.ability_deadline_at <= now:
+        raise exceptions.AbilityWindowExpiredException()
+
+    ability.ended_at = now
+    _mark_turn_completed(game_turn, now)
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def apply_undo_ability_discard(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    decision_token: UUID,
+)->GameTurn:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if (game_session.state != "Playing" or
+        game_round.state != "Playing"):
+        raise exceptions.InvalidGameStateException()
+
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.GameNotAccessibleException()
+    if game_turn.state not in (
+        "AwaitingAbilityTarget",
+        "AwaitingRevealConfirmation"
+    ):
+        raise exceptions.GameTurnStateErrorException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+    if game_turn.game_player_id != game_player.id:
+        raise exceptions.RequesterWrongException()
+
+    ability = _get_active_game_turn_ability(session, game_turn.id)
+    if (ability is None or
+        ability.game_session_id != game_session.id or
+        ability.game_round_id != game_round.id):
+        raise exceptions.InvalidGameStateException()
+    if ability.decision_token != decision_token:
+        raise exceptions.AbilityDecisionTokenMismatchException()
+    if ability.ability_deadline_at <= now:
+        raise exceptions.AbilityWindowExpiredException()
+    if (ability.ability_type not in ("Peek", "Spy") or
+        ability.confirmed_at is not None or
+        ability.target_card_id is not None):
+        raise exceptions.AbilityUndoNotAllowedException()
+    if game_turn.state != "AwaitingAbilityTarget":
+        raise exceptions.AbilityUndoNotAllowedException()
+
+    has_undone_ability = session.execute(
+        select(
+            exists().where(
+                GameTurnAbility.game_turn_id == game_turn.id,
+                GameTurnAbility.undone_at.is_not(None)
+            )
+        )
+    ).scalar_one()
+    if has_undone_ability:
+        raise exceptions.AbilityUndoNotAllowedException()
+
+    if (game_turn.main_card_id != ability.source_card_id or
+        game_turn.main_card_source != "DrawPile"):
+        raise exceptions.InvalidGameStateException()
+
+    source_card = session.execute(
+        select(GameCard).where(
+            GameCard.id == ability.source_card_id,
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.location == "DiscardPile"
+        )
+    ).scalar_one_or_none()
+    if source_card is None:
+        raise exceptions.AbilityUndoDiscardChangedException()
+
+    top_discard_card = _get_top_discard_card(
+        session,
+        game_session,
+        game_round
+    )
+    if (top_discard_card is None or
+        top_discard_card.id != ability.source_card_id):
+        raise exceptions.AbilityUndoDiscardChangedException()
+
+    source_card.location = "PendingAction"
+    source_card.owner_game_player_id = None
+    source_card.face_up = False
+    source_card.position = 0
+
+    ability.ended_at = now
+    ability.undone_at = now
+    game_turn.state = "AwaitingCardDecision"
+
+    game_session.state_revision += 1
+
+    session.flush()
+    return game_turn
+
+def get_ability_reveal(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+)->AbilityRevealView:
+    try:
+        game_session, game_player, game_round = (
+            game_context.get_locked_game_round_context(
+                session,
+                user_account,
+                game_session_id
+            )
+        )
+
+        if (game_session.state != "Playing" or
+            game_round.state != "Playing"):
+            raise exceptions.InvalidGameStateException()
+
+        game_turn = _get_active_game_turn(
+            session,
+            game_session.id,
+            game_round.id
+        )
+        if game_turn is None:
+            raise exceptions.GameNotAccessibleException()
+        if game_turn.state != "AwaitingRevealConfirmation":
+            raise exceptions.GameTurnStateErrorException()
+
+        now = datetime.now(timezone.utc)
+        if game_turn.deadline_at <= now:
+            raise exceptions.GameTurnTimeoutException()
+        if game_turn.game_player_id != game_player.id:
+            raise exceptions.RequesterWrongException()
+
+        ability = _get_active_game_turn_ability(session, game_turn.id)
+        if (ability is None or
+            ability.game_session_id != game_session.id or
+            ability.game_round_id != game_round.id or
+            ability.ability_type not in ("Peek", "Spy") or
+            ability.confirmed_at is None or
+            ability.target_card_id is None):
+            raise exceptions.InvalidGameStateException()
+        if ability.ability_deadline_at <= now:
+            raise exceptions.AbilityWindowExpiredException()
+
+        target_row = session.execute(
+            select(GameCard, GamePlayer).join(
+                GamePlayer,
+                GameCard.owner_game_player_id == GamePlayer.id
+            ).where(
+                GameCard.id == ability.target_card_id,
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.location == "Hand",
+                GamePlayer.game_session_id == game_session.id
+            )
+        ).one_or_none()
+        if target_row is None:
+            raise exceptions.InvalidGameStateException()
+        target_card, target_owner = target_row
+
+        result = AbilityRevealView(
+            game_session_id=game_session.id,
+            round_number=game_round.round_number,
+            turn_id=game_turn.id,
+            turn_number=game_turn.turn_number,
+            account_id=game_player.account_id,
+            ability_type=ability.ability_type,
+            target_owner_account_id=target_owner.account_id,
+            target_position=target_card.position,
+            value=target_card.value,
+            reveal_deadline_at=min(
+                ability.ability_deadline_at,
+                game_turn.deadline_at
+            ),
+            server_time=now,
+            state_revision=game_session.state_revision
+        )
+
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+
 def get_decision_context(
     session: Session,
     user_account: UserAccount,
@@ -1798,6 +2549,8 @@ def get_decision_context(
         main_card_view = None
         replace_targets: list[DecisionTargetView] = []
         replace_placement: ReplacePlacementView | None = None
+        ability_targets: AbilityTargetContextView | None = None
+        ability_reveal: AbilityRevealContextView | None = None
 
         if game_turn.state == "AwaitingAction":
             legal_actions: list[str] = []
@@ -1846,6 +2599,21 @@ def get_decision_context(
                 ]
                 if len(hand_cards) >= 2:
                     legal_actions.append("MultiCardReplace")
+
+                ability_type = ABILITY_BY_CARD_VALUE.get(main_card.value)
+                if ability_type is not None:
+                    hand_cards_with_players = _get_hand_cards_with_players(
+                        session,
+                        game_session,
+                        game_round
+                    )
+                    if _has_legal_ability_target(
+                        hand_cards_with_players,
+                        game_player.id,
+                        ability_type
+                    ):
+                        legal_actions.append(f"Use{ability_type}")
+
                 main_card_view = DrawPileMainCardDecisionView()
             else:
                 legal_actions = ["SingleCardReplace"]
@@ -1864,6 +2632,108 @@ def get_decision_context(
                 for game_card in hand_cards
             ]
             decision_type = "HandleMainCard"
+
+        elif game_turn.state == "AwaitingAbilityTarget":
+            ability = _get_active_game_turn_ability(session, game_turn.id)
+            if (ability is None or
+                ability.game_session_id != game_session.id or
+                ability.game_round_id != game_round.id or
+                ability.confirmed_at is not None or
+                ability.target_card_id is not None):
+                raise exceptions.InvalidGameStateException()
+            if ability.ability_deadline_at <= now:
+                raise exceptions.AbilityWindowExpiredException()
+
+            hand_cards_with_players = _get_hand_cards_with_players(
+                session,
+                game_session,
+                game_round
+            )
+            (
+                peek_candidates,
+                spy_candidates,
+                swap_own_candidates,
+                swap_other_candidates
+            ) = _build_ability_target_views(
+                hand_cards_with_players,
+                game_player.id
+            )
+            ability_targets = AbilityTargetContextView(
+                decision_token=ability.decision_token,
+                ability_type=ability.ability_type,
+                ability_deadline_at=ability.ability_deadline_at,
+                peek_candidates=peek_candidates,
+                spy_candidates=spy_candidates,
+                swap_own_candidates=swap_own_candidates,
+                swap_other_candidates=swap_other_candidates
+            )
+
+            if ability.ability_type == "Peek":
+                legal_actions = ["ConfirmPeekTarget", "EndAbility"]
+                if _can_undo_ability_discard(
+                    session,
+                    game_session,
+                    game_round,
+                    game_turn,
+                    ability,
+                    now
+                ):
+                    legal_actions.append("UndoAbilityDiscard")
+            elif ability.ability_type == "Spy":
+                legal_actions = ["ConfirmSpyTarget", "EndAbility"]
+                if _can_undo_ability_discard(
+                    session,
+                    game_session,
+                    game_round,
+                    game_turn,
+                    ability,
+                    now
+                ):
+                    legal_actions.append("UndoAbilityDiscard")
+            elif ability.ability_type == "Swap":
+                legal_actions = ["ConfirmSwapTargets", "EndAbility"]
+            else:
+                raise exceptions.InvalidGameStateException()
+
+            decision_type = "ChooseAbilityTarget"
+
+        elif game_turn.state == "AwaitingRevealConfirmation":
+            ability = _get_active_game_turn_ability(session, game_turn.id)
+            if (ability is None or
+                ability.game_session_id != game_session.id or
+                ability.game_round_id != game_round.id or
+                ability.ability_type not in ("Peek", "Spy") or
+                ability.confirmed_at is None or
+                ability.target_card_id is None):
+                raise exceptions.InvalidGameStateException()
+            if ability.ability_deadline_at <= now:
+                raise exceptions.AbilityWindowExpiredException()
+
+            target_row = session.execute(
+                select(GameCard, GamePlayer).join(
+                    GamePlayer,
+                    GameCard.owner_game_player_id == GamePlayer.id
+                ).where(
+                    GameCard.id == ability.target_card_id,
+                    GameCard.game_session_id == game_session.id,
+                    GameCard.game_round_id == game_round.id,
+                    GameCard.location == "Hand",
+                    GamePlayer.game_session_id == game_session.id
+                )
+            ).one_or_none()
+            if target_row is None:
+                raise exceptions.InvalidGameStateException()
+            target_card, target_owner = target_row
+
+            ability_reveal = AbilityRevealContextView(
+                decision_token=ability.decision_token,
+                ability_type=ability.ability_type,
+                target_owner_account_id=target_owner.account_id,
+                target_position=target_card.position,
+                ability_deadline_at=ability.ability_deadline_at
+            )
+            legal_actions = ["EndAbility"]
+            decision_type = "ObserveAbilityReveal"
 
         elif game_turn.state == "AwaitingPlacement":
             if (game_turn.main_card_source is None or
@@ -1956,6 +2826,8 @@ def get_decision_context(
             legal_actions=legal_actions,
             replace_targets=replace_targets,
             replace_placement=replace_placement,
+            ability_targets=ability_targets,
+            ability_reveal=ability_reveal,
             deadline_at=game_turn.deadline_at,
             server_time=now,
             state_revision=game_session.state_revision,
@@ -2001,7 +2873,26 @@ def expire_game_turn(
             return GameTurnTimeoutResult(status="NotApplicable")
 
         now = datetime.now(timezone.utc)
-        if game_turn.deadline_at > now:
+        active_ability: GameTurnAbility | None = None
+        due_at = game_turn.deadline_at
+        if game_turn.state in (
+            "AwaitingAbilityTarget",
+            "AwaitingRevealConfirmation"
+        ):
+            active_ability = _get_active_game_turn_ability(
+                session,
+                game_turn.id
+            )
+            if active_ability is None:
+                raise RuntimeError(
+                    "Ability Turn has no active ability"
+                )
+            due_at = min(
+                due_at,
+                active_ability.ability_deadline_at
+            )
+
+        if due_at > now:
             session.commit()
             return GameTurnTimeoutResult(status="NotDue")
 
@@ -2082,6 +2973,18 @@ def expire_game_turn(
                     main_card,
                     now
                 )
+
+        elif game_turn.state in (
+            "AwaitingAbilityTarget",
+            "AwaitingRevealConfirmation"
+        ):
+            if active_ability is None:
+                raise RuntimeError(
+                    "Ability Turn has no active ability"
+                )
+
+            active_ability.ended_at = now
+            _mark_turn_completed(game_turn, now)
 
         elif game_turn.state == "AwaitingPlacement":
             game_player = session.get(

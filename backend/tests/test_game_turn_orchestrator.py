@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.exc import exceptions
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
-                        GameSession, GameTurn, GameTurnReplace, Room,
-                        UserAccount)
+                        GameSession, GameTurn, GameTurnAbility,
+                        GameTurnReplace, Room, UserAccount)
 from app.services import game, game_command, game_turn
 
 
@@ -51,6 +51,11 @@ def _cleanup(
             session.execute(
                 delete(GameTurnReplace).where(
                     GameTurnReplace.game_session_id == game_session_id
+                )
+            )
+            session.execute(
+                delete(GameTurnAbility).where(
+                    GameTurnAbility.game_session_id == game_session_id
                 )
             )
             session.execute(
@@ -98,6 +103,7 @@ def game_fixture(
     acting_seat: int = 0,
     draw_pile_count: int = 10,
     main_card_source: str = "DrawPile",
+    main_card_value: int = 11,
     turn_state: str = "AwaitingCardDecision",
     deadline_offset: timedelta = timedelta(seconds=90),
     acting_hand_values: tuple[int, ...] | None = None,
@@ -212,7 +218,7 @@ def game_fixture(
                 main_card = GameCard(
                     game_session_id=game_session.id,
                     game_round_id=game_round.id,
-                    value=11,
+                    value=main_card_value,
                     location="PendingAction",
                     owner_game_player_id=None,
                     position=0,
@@ -408,6 +414,138 @@ def complete_placement(
             request_id,
             decision_token,
             choice,
+        )
+
+
+def discard_with_ability(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    ability: str,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.discard_draw_pile_card_with_ability_command(
+            session,
+            fixture.game_session_id,
+            user,
+            request_id,
+            ability,
+        )
+
+
+def confirm_ability_target(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    decision_token: uuid.UUID,
+    target: dict,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.confirm_ability_target_command(
+            session,
+            fixture.game_session_id,
+            user,
+            request_id,
+            decision_token,
+            target,
+        )
+
+
+def end_ability(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    decision_token: uuid.UUID,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.end_ability_command(
+            session,
+            fixture.game_session_id,
+            user,
+            request_id,
+            decision_token,
+        )
+
+
+def undo_ability_discard(
+    fixture: GameFixture,
+    request_id: uuid.UUID,
+    decision_token: uuid.UUID,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game_command.undo_ability_discard_command(
+            session,
+            fixture.game_session_id,
+            user,
+            request_id,
+            decision_token,
+        )
+
+
+def get_ability_reveal(
+    fixture: GameFixture,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game.get_ability_reveal(
+            session,
+            user,
+            fixture.game_session_id,
+        )
+
+
+def get_game_view(
+    fixture: GameFixture,
+    seat: int | None = None,
+):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[
+                fixture.acting_seat if seat is None else seat
+            ],
+        )
+        assert user is not None
+        return game.get_game_view(
+            session,
+            user,
+            fixture.game_session_id,
         )
 
 
@@ -1198,6 +1336,7 @@ def test_decision_context_draw_pile_hides_main_card_value():
             "DiscardDrawPileCard",
             "SingleCardReplace",
             "MultiCardReplace",
+            "UseSwap",
         ]
         assert context.main_card is not None
         main_card_data = context.main_card.model_dump()
@@ -2303,6 +2442,7 @@ def test_decision_context_omits_multi_replace_with_single_hand_card():
         assert context.legal_actions == [
             "DiscardDrawPileCard",
             "SingleCardReplace",
+            "UseSwap",
         ]
 
         outcome = multi_replace(
@@ -2404,3 +2544,783 @@ def test_timeout_awaiting_placement_preserves_confirmed_main_side():
                 False,
                 False,
             ]
+
+
+def get_current_action_private_view(fixture: GameFixture):
+    with Session(engine) as session:
+        user = session.get(
+            UserAccount,
+            fixture.account_by_seat[fixture.acting_seat],
+        )
+        assert user is not None
+        return game.get_current_action_private_view(
+            session,
+            user,
+            fixture.game_session_id,
+        )
+
+
+def test_peek_flow_reveals_secret_only_to_actor():
+    with game_fixture(main_card_value=7) as fixture:
+        context = get_decision_context(fixture)
+        assert context.legal_actions == [
+            "DiscardDrawPileCard",
+            "SingleCardReplace",
+            "MultiCardReplace",
+            "UsePeek",
+        ]
+
+        outcome = discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        )
+        assert outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert game_turn_row.state == "AwaitingAbilityTarget"
+
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == game_turn_row.id,
+                    GameTurnAbility.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert ability.ability_type == "Peek"
+            assert ability.source_card_id == fixture.main_card_id
+            assert ability.target_card_id is None
+            assert ability.confirmed_at is None
+            assert ability.ability_deadline_at <= game_turn_row.deadline_at
+
+            game_session_row = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session_row is not None
+            assert game_session_row.state_revision == 6
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.face_up is True
+
+            target_card = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                    GameCard.position == 1,
+                )
+            ).scalar_one()
+
+        other_view_before_confirmation = get_game_view(fixture, seat=1)
+        assert other_view_before_confirmation.active_ability is None
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.decision_type == "ChooseAbilityTarget"
+        assert ability_context.legal_actions == [
+            "ConfirmPeekTarget",
+            "EndAbility",
+            "UndoAbilityDiscard",
+        ]
+        assert ability_context.ability_targets is not None
+        assert ability_context.ability_targets.ability_type == "Peek"
+        assert [
+            target.position
+            for target in ability_context.ability_targets.peek_candidates
+        ] == [0, 1, 2, 3]
+        for target in ability_context.ability_targets.peek_candidates:
+            target_data = target.model_dump()
+            assert set(target_data) == {
+                "owner_account_id",
+                "position",
+                "face_up",
+            }
+            assert "value" not in target_data
+
+        decision_token = ability_context.ability_targets.decision_token
+        confirm_outcome = confirm_ability_target(
+            fixture,
+            uuid.uuid4(),
+            decision_token,
+            {"kind": "PeekTarget", "position": 1},
+        )
+        assert confirm_outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            confirmed_turn = session.get(GameTurn, game_turn_row.id)
+            assert confirmed_turn is not None
+            assert confirmed_turn.state == "AwaitingRevealConfirmation"
+
+            confirmed_ability = session.get(GameTurnAbility, ability.id)
+            assert confirmed_ability is not None
+            assert confirmed_ability.target_card_id == target_card.id
+            assert confirmed_ability.confirmed_at is not None
+            assert confirmed_ability.ended_at is None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "DiscardPile"
+            assert main_card.face_up is True
+
+        other_view_after_confirmation = get_game_view(fixture, seat=1)
+        assert other_view_after_confirmation.active_ability is not None
+        public_ability = other_view_after_confirmation.active_ability
+        assert public_ability.ability_type == "Peek"
+        assert (
+            public_ability.target_owner_account_id
+            == fixture.account_by_seat[fixture.acting_seat]
+        )
+        assert public_ability.target_position == 1
+        public_ability_data = public_ability.model_dump()
+        assert "value" not in public_ability_data
+        assert "ability_deadline_at" not in public_ability_data
+
+        reveal_context = get_decision_context(fixture)
+        assert reveal_context.decision_type == "ObserveAbilityReveal"
+        assert reveal_context.legal_actions == ["EndAbility"]
+        assert reveal_context.ability_reveal is not None
+        assert reveal_context.ability_reveal.target_position == 1
+        assert "value" not in reveal_context.ability_reveal.model_dump()
+
+        reveal = get_ability_reveal(fixture)
+        assert reveal.ability_type == "Peek"
+        assert reveal.target_position == 1
+        assert reveal.value == target_card.value
+        assert reveal.reveal_deadline_at <= confirmed_ability.ability_deadline_at
+
+        with pytest.raises(exceptions.RequesterWrongException):
+            get_ability_reveal(fixture, seat=1)
+
+        end_outcome = end_ability(
+            fixture,
+            uuid.uuid4(),
+            decision_token,
+        )
+        assert end_outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            ended_turn = session.get(GameTurn, game_turn_row.id)
+            assert ended_turn is not None
+            assert ended_turn.state == "Completed"
+            assert ended_turn.ended_at is not None
+
+            ended_ability = session.get(GameTurnAbility, ability.id)
+            assert ended_ability is not None
+            assert ended_ability.ended_at is not None
+
+            active_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(active_turns) == 1
+            assert active_turns[0].state == "AwaitingAction"
+
+            revealed_target = session.get(GameCard, target_card.id)
+            assert revealed_target is not None
+            assert revealed_target.face_up is False
+
+        assert get_game_view(fixture, seat=1).active_ability is None
+
+
+def test_spy_public_target_and_private_value_are_separated():
+    with game_fixture(main_card_value=9) as fixture:
+        initial_context = get_decision_context(fixture)
+        assert "UseSpy" in initial_context.legal_actions
+        assert "UsePeek" not in initial_context.legal_actions
+
+        outcome = discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Spy",
+        )
+        assert outcome.status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.ability_targets is not None
+        assert ability_context.ability_targets.spy_candidates
+        assert all(
+            target.owner_account_id
+            != fixture.account_by_seat[fixture.acting_seat]
+            for target in ability_context.ability_targets.spy_candidates
+        )
+        assert all(
+            target.face_up is False
+            for target in ability_context.ability_targets.spy_candidates
+        )
+
+        target_owner_account_id = fixture.account_by_seat[1]
+        target_value = hand_cards_by_position(fixture, seat=1)[2].value
+        confirm_outcome = confirm_ability_target(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+            {
+                "kind": "SpyTarget",
+                "owner_account_id": target_owner_account_id,
+                "position": 2,
+            },
+        )
+        assert confirm_outcome.status == "Accepted"
+
+        target_view = get_game_view(fixture, seat=1)
+        assert target_view.active_ability is not None
+        assert (
+            target_view.active_ability.target_owner_account_id
+            == target_owner_account_id
+        )
+        assert target_view.active_ability.target_position == 2
+        assert "value" not in target_view.active_ability.model_dump()
+
+        reveal = get_ability_reveal(fixture)
+        assert reveal.ability_type == "Spy"
+        assert reveal.target_owner_account_id == target_owner_account_id
+        assert reveal.target_position == 2
+        assert reveal.value == target_value
+
+        with pytest.raises(exceptions.RequesterWrongException):
+            get_ability_reveal(fixture, seat=1)
+
+        undo_outcome = undo_ability_discard(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+        )
+        assert undo_outcome.status == "Rejected"
+        assert undo_outcome.reason == "ABILITY_UNDO_NOT_ALLOWED"
+
+
+def test_swap_moves_cards_and_preserves_face_state():
+    with game_fixture(main_card_value=11) as fixture:
+        with Session(engine) as session:
+            own_card = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                    GameCard.position == 0,
+                )
+            ).scalar_one()
+            own_card.face_up = True
+            session.commit()
+
+            own_card_id = own_card.id
+            own_card_value = own_card.value
+
+            other_card = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[1],
+                    GameCard.location == "Hand",
+                    GameCard.position == 1,
+                )
+            ).scalar_one()
+            other_card_id = other_card.id
+            other_card_value = other_card.value
+
+        context = get_decision_context(fixture)
+        assert "UseSwap" in context.legal_actions
+
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Swap",
+        ).status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.ability_targets is not None
+        assert ability_context.ability_targets.ability_type == "Swap"
+        assert [
+            target.position
+            for target in ability_context.ability_targets.swap_own_candidates
+        ] == [0, 1, 2, 3]
+        assert [
+            target.position
+            for target in ability_context.ability_targets.swap_other_candidates
+        ] == [0, 1, 2, 3]
+
+        confirm_outcome = confirm_ability_target(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+            {
+                "kind": "SwapTargets",
+                "own_position": 0,
+                "other_owner_account_id": fixture.account_by_seat[1],
+                "other_position": 1,
+            },
+        )
+        assert confirm_outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            swapped_own_card = session.get(GameCard, own_card_id)
+            swapped_other_card = session.get(GameCard, other_card_id)
+            assert swapped_own_card is not None
+            assert swapped_other_card is not None
+
+            assert (
+                swapped_own_card.owner_game_player_id
+                == fixture.player_by_seat[1]
+            )
+            assert swapped_own_card.position == 1
+            assert swapped_own_card.face_up is True
+            assert swapped_own_card.value == own_card_value
+
+            assert (
+                swapped_other_card.owner_game_player_id
+                == fixture.player_by_seat[fixture.acting_seat]
+            )
+            assert swapped_other_card.position == 0
+            assert swapped_other_card.face_up is False
+            assert swapped_other_card.value == other_card_value
+
+            completed_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.state == "Completed",
+                )
+            ).scalars().all()
+            assert len(completed_turns) == 1
+
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == completed_turns[0].id,
+                )
+            ).scalar_one()
+            assert ability.ability_type == "Swap"
+            assert ability.confirmed_at is not None
+            assert ability.ended_at is not None
+            assert ability.target_card_id == own_card_id
+            assert ability.secondary_target_card_id == other_card_id
+            assert (
+                ability.ability_deadline_at
+                == completed_turns[0].deadline_at
+            )
+
+            active_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(active_turns) == 1
+            assert active_turns[0].state == "AwaitingAction"
+
+        assert get_game_view(fixture, seat=1).active_ability is None
+
+
+def test_ability_rejects_wrong_card_value_and_stale_token():
+    with game_fixture(main_card_value=8) as fixture:
+        outcome = discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Spy",
+        )
+        assert outcome.status == "Rejected"
+        assert outcome.reason == "INVALID_ABILITY_CARD"
+
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert game_turn_row.state == "AwaitingCardDecision"
+
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        ).status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.ability_targets is not None
+
+        stale_outcome = confirm_ability_target(
+            fixture,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            {"kind": "PeekTarget", "position": 1},
+        )
+        assert stale_outcome.status == "Rejected"
+        assert stale_outcome.reason == "ABILITY_DECISION_STALE"
+
+        wrong_kind_outcome = confirm_ability_target(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+            {
+                "kind": "SpyTarget",
+                "owner_account_id": fixture.account_by_seat[1],
+                "position": 1,
+            },
+        )
+        assert wrong_kind_outcome.status == "Rejected"
+        assert wrong_kind_outcome.reason == "INVALID_ABILITY_TARGET"
+
+        assert end_ability(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+        ).status == "Accepted"
+
+
+def test_peek_requires_face_down_own_target_and_legal_candidate():
+    with game_fixture(main_card_value=7) as fixture:
+        with Session(engine) as session:
+            own_cards = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.owner_game_player_id == fixture.player_by_seat[
+                        fixture.acting_seat
+                    ],
+                    GameCard.location == "Hand",
+                )
+            ).scalars().all()
+            for card in own_cards:
+                card.face_up = True
+            session.commit()
+
+        context = get_decision_context(fixture)
+        assert "UsePeek" not in context.legal_actions
+
+        outcome = discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        )
+        assert outcome.status == "Rejected"
+        assert outcome.reason == "NO_LEGAL_ABILITY_TARGET"
+
+
+def test_ability_undo_restores_same_main_card_once_per_turn():
+    with game_fixture(main_card_value=7) as fixture:
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        ).status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.legal_actions == [
+            "ConfirmPeekTarget",
+            "EndAbility",
+            "UndoAbilityDiscard",
+        ]
+        assert ability_context.ability_targets is not None
+        first_decision_token = ability_context.ability_targets.decision_token
+
+        with Session(engine) as session:
+            first_ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_session_id == fixture.game_session_id,
+                    GameTurnAbility.ended_at.is_(None),
+                )
+            ).scalar_one()
+            first_ability_id = first_ability.id
+
+            original_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            original_turn_deadline = original_turn.deadline_at
+
+        undo_outcome = undo_ability_discard(
+            fixture,
+            uuid.uuid4(),
+            first_decision_token,
+        )
+        assert undo_outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            restored_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert restored_turn.state == "AwaitingCardDecision"
+            assert restored_turn.deadline_at == original_turn_deadline
+
+            undone_ability = session.get(GameTurnAbility, first_ability_id)
+            assert undone_ability is not None
+            assert undone_ability.undone_at is not None
+            assert undone_ability.ended_at is not None
+
+            main_card = session.get(GameCard, fixture.main_card_id)
+            assert main_card is not None
+            assert main_card.location == "PendingAction"
+            assert main_card.face_up is False
+
+            top_discard = session.execute(
+                select(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == fixture.game_round_id,
+                    GameCard.location == "DiscardPile",
+                ).order_by(GameCard.position.desc()).limit(1)
+            ).scalar_one()
+            assert top_discard.value == 3
+
+        assert get_current_action_private_view(fixture).value == 7
+
+        restored_context = get_decision_context(fixture)
+        assert "UsePeek" in restored_context.legal_actions
+
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        ).status == "Accepted"
+
+        second_context = get_decision_context(fixture)
+        assert second_context.ability_targets is not None
+        assert second_context.legal_actions == [
+            "ConfirmPeekTarget",
+            "EndAbility",
+        ]
+
+        with Session(engine) as session:
+            ability_rows = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_session_id == fixture.game_session_id,
+                ).order_by(GameTurnAbility.sequence)
+            ).scalars().all()
+            assert [row.sequence for row in ability_rows] == [1, 2]
+            assert ability_rows[0].undone_at is not None
+            assert ability_rows[1].undone_at is None
+            assert ability_rows[1].source_card_id == fixture.main_card_id
+
+        second_undo_outcome = undo_ability_discard(
+            fixture,
+            uuid.uuid4(),
+            second_context.ability_targets.decision_token,
+        )
+        assert second_undo_outcome.status == "Rejected"
+        assert second_undo_outcome.reason == "ABILITY_UNDO_NOT_ALLOWED"
+
+
+def test_ability_undo_rejects_changed_discard_top():
+    with game_fixture(main_card_value=7) as fixture:
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        ).status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.ability_targets is not None
+
+        with Session(engine) as session:
+            session.add(
+                GameCard(
+                    game_session_id=fixture.game_session_id,
+                    game_round_id=fixture.game_round_id,
+                    value=5,
+                    location="DiscardPile",
+                    owner_game_player_id=None,
+                    position=2,
+                    face_up=True,
+                )
+            )
+            session.commit()
+
+        undo_outcome = undo_ability_discard(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+        )
+        assert undo_outcome.status == "Rejected"
+        assert undo_outcome.reason == "ABILITY_UNDO_DISCARD_CHANGED"
+
+
+def test_ability_window_expiry_completes_turn_without_leaking():
+    with game_fixture(main_card_value=9) as fixture:
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Spy",
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == game_turn_row.id,
+                )
+            ).scalar_one()
+
+            game_turn_row.deadline_at = (
+                datetime.now(timezone.utc) + timedelta(seconds=60)
+            )
+            ability.ability_deadline_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=1)
+            )
+            session.commit()
+
+            game_turn_id = game_turn_row.id
+            ability_id = ability.id
+
+        timeout_result = expire(fixture)
+        assert timeout_result.status == "Transitioned"
+
+        with Session(engine) as session:
+            expired_turn = session.get(GameTurn, game_turn_id)
+            assert expired_turn is not None
+            assert expired_turn.state == "Completed"
+            assert expired_turn.ended_at is not None
+
+            expired_ability = session.get(GameTurnAbility, ability_id)
+            assert expired_ability is not None
+            assert expired_ability.ended_at is not None
+            assert expired_ability.confirmed_at is None
+
+            active_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(active_turns) == 1
+            assert active_turns[0].state == "AwaitingAction"
+
+        view = get_game_view(fixture, seat=1)
+        assert view.active_ability is None
+
+
+def test_peek_spy_deadline_is_capped_by_turn_deadline():
+    with game_fixture(
+        main_card_value=7,
+        deadline_offset=timedelta(seconds=5),
+    ) as fixture:
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Peek",
+        ).status == "Accepted"
+
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == game_turn_row.id,
+                )
+            ).scalar_one()
+
+            assert (
+                ability.ability_deadline_at
+                == game_turn_row.deadline_at
+            )
+            assert (
+                ability.ability_deadline_at
+                <= datetime.now(timezone.utc) + timedelta(seconds=6)
+            )
+
+
+def test_ability_activation_replay_is_idempotent():
+    with game_fixture(main_card_value=7) as fixture:
+        request_id = uuid.uuid4()
+        first_outcome = discard_with_ability(
+            fixture,
+            request_id,
+            "Peek",
+        )
+        assert first_outcome.status == "Accepted"
+        assert first_outcome.replayed is False
+
+        replay_outcome = discard_with_ability(
+            fixture,
+            request_id,
+            "Peek",
+        )
+        assert replay_outcome.status == "Accepted"
+        assert replay_outcome.replayed is True
+
+        conflict_outcome = discard_with_ability(
+            fixture,
+            request_id,
+            "Swap",
+        )
+        assert conflict_outcome.status == "IdentityConflict"
+        assert conflict_outcome.replayed is True
+
+        with Session(engine) as session:
+            ability_rows = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_session_id == fixture.game_session_id,
+                )
+            ).scalars().all()
+            assert len(ability_rows) == 1
+
+
+def test_end_ability_without_target_completes_turn():
+    with game_fixture(main_card_value=9) as fixture:
+        assert discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Spy",
+        ).status == "Accepted"
+
+        ability_context = get_decision_context(fixture)
+        assert ability_context.ability_targets is not None
+
+        end_outcome = end_ability(
+            fixture,
+            uuid.uuid4(),
+            ability_context.ability_targets.decision_token,
+        )
+        assert end_outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            completed_turn = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.state == "Completed",
+                )
+            ).scalar_one()
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == completed_turn.id,
+                )
+            ).scalar_one()
+            assert ability.confirmed_at is None
+            assert ability.ended_at is not None
+
+            active_turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(active_turns) == 1
+
+        with pytest.raises(exceptions.GameTurnStateErrorException):
+            get_ability_reveal(fixture, seat=fixture.acting_seat)

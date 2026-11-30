@@ -12,7 +12,15 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          MultiCardReplaceCommandRequest, MultiCardReplaceCommandOutcome,
                          CompleteReplacePlacementCommandRequest,
                          CompleteReplacePlacementCommandOutcome,
-                         DecisionContextView,)
+                         DiscardDrawPileCardWithAbilityCommandRequest,
+                         DiscardDrawPileCardWithAbilityCommandOutcome,
+                         ConfirmAbilityTargetCommandRequest,
+                         ConfirmAbilityTargetCommandOutcome,
+                         EndAbilityCommandRequest,
+                         EndAbilityCommandOutcome,
+                         UndoAbilityDiscardCommandRequest,
+                         UndoAbilityDiscardCommandOutcome,
+                         DecisionContextView, AbilityRevealView,)
 from app.depencicies import OriginCheckDep, SessionDep, ActiveUserDep
 from app.services import game_command, game
 from app.websocket.notification import notification_game_changed
@@ -110,6 +118,22 @@ def get_decision_context(
     game_session_id: UUID,
 ):
     return game.get_decision_context(
+        session,
+        user,
+        game_session_id
+    )
+
+@router.get(
+    "/{game_session_id}/ability-reveal",
+    status_code=status.HTTP_200_OK,
+    response_model=AbilityRevealView
+)
+def get_ability_reveal(
+    session: SessionDep,
+    user: ActiveUserDep,
+    game_session_id: UUID,
+):
+    return game.get_ability_reveal(
         session,
         user,
         game_session_id
@@ -276,6 +300,119 @@ async def draw_from_drawpile_command(
         body.request_id
     )
     
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/discard-drawpile-card-with-ability",
+    status_code=status.HTTP_200_OK,
+    response_model=DiscardDrawPileCardWithAbilityCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def discard_draw_pile_card_with_ability_command(
+    request: Request,
+    game_session_id: UUID,
+    body: DiscardDrawPileCardWithAbilityCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_discard_draw_pile_card_with_ability_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.ability
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/confirm-ability-target",
+    status_code=status.HTTP_200_OK,
+    response_model=ConfirmAbilityTargetCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def confirm_ability_target_command(
+    request: Request,
+    game_session_id: UUID,
+    body: ConfirmAbilityTargetCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_confirm_ability_target_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.decision_token,
+        body.target.model_dump(mode="json")
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/end-ability",
+    status_code=status.HTTP_200_OK,
+    response_model=EndAbilityCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def end_ability_command(
+    request: Request,
+    game_session_id: UUID,
+    body: EndAbilityCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_end_ability_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.decision_token
+    )
+
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/undo-ability-discard",
+    status_code=status.HTTP_200_OK,
+    response_model=UndoAbilityDiscardCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def undo_ability_discard_command(
+    request: Request,
+    game_session_id: UUID,
+    body: UndoAbilityDiscardCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_undo_ability_discard_command,
+        token,
+        game_session_id,
+        body.request_id,
+        body.decision_token
+    )
+
     if outcome.status == "Accepted" and not outcome.replayed:
         await notification_game_changed(game_session_id)
 

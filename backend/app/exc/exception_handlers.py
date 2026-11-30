@@ -458,3 +458,16 @@ def register_exception_handlers(app: FastAPI)->None:
                 "detail": "Invalid replace target" 
             }
         )
+
+    @app.exception_handler(exceptions.AbilityWindowExpiredException)
+    async def ability_window_expired_handle(
+        request: Request,
+        exc: exceptions.AbilityWindowExpiredException
+    ):
+        return JSONResponse(
+            status_code = status.HTTP_409_CONFLICT,
+            content = {
+                "code": "ABILITY_WINDOW_EXPIRED",
+                "detail": "Ability window already expired"
+            }
+        )

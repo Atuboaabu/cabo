@@ -323,12 +323,14 @@ class GameTurn(Base):
         ),
         CheckConstraint(
             "state IN ('AwaitingAction', 'AwaitingCardDecision', "
-            "'AwaitingPlacement', 'Completed', 'Aborted')",
+            "'AwaitingPlacement', 'AwaitingAbilityTarget', "
+            "'AwaitingRevealConfirmation', 'Completed', 'Aborted')",
             name="ck_game_turns_state_inrange"
         ),
         CheckConstraint(
             "(state IN ('AwaitingAction', 'AwaitingCardDecision', "
-            "'AwaitingPlacement') AND ended_at IS NULL) "
+            "'AwaitingPlacement', 'AwaitingAbilityTarget', "
+            "'AwaitingRevealConfirmation') AND ended_at IS NULL) "
             "OR "
             "(state IN ('Completed', 'Aborted') AND ended_at IS NOT NULL)",
             name="ck_game_turns_state_valid"
@@ -394,7 +396,7 @@ class GameTurn(Base):
     )
 
     state: Mapped[str] = mapped_column(
-        String(20),
+        String(30),
         nullable=False
     )
 
@@ -534,6 +536,151 @@ class GameTurnReplace(Base):
     )
 
     committed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+class GameTurnAbility(Base):
+    __tablename__ = "game_turn_abilities"
+    __table_args__ = (
+        UniqueConstraint(
+            "game_turn_id",
+            "sequence",
+            name="uq_game_turn_abilities_turn_sequence"
+        ),
+        UniqueConstraint(
+            "decision_token",
+            name="uq_game_turn_abilities_decision_token"
+        ),
+        Index(
+            "uq_game_turn_abilities_active_game_turn_id",
+            "game_turn_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL")
+        ),
+        Index(
+            "uq_game_turn_abilities_undone_game_turn_id",
+            "game_turn_id",
+            unique=True,
+            postgresql_where=text("undone_at IS NOT NULL")
+        ),
+        CheckConstraint(
+            "sequence >= 1",
+            name="ck_game_turn_abilities_sequence_positive"
+        ),
+        CheckConstraint(
+            "ability_type IN ('Peek', 'Spy', 'Swap')",
+            name="ck_game_turn_abilities_type_valid"
+        ),
+        CheckConstraint(
+            "secondary_target_card_id IS NULL OR ability_type = 'Swap'",
+            name="ck_game_turn_abilities_secondary_only_swap"
+        ),
+        CheckConstraint(
+            "confirmed_at IS NULL OR target_card_id IS NOT NULL",
+            name="ck_game_turn_abilities_confirmed_target_valid"
+        ),
+        CheckConstraint(
+            "ability_type <> 'Swap' OR confirmed_at IS NULL "
+            "OR secondary_target_card_id IS NOT NULL",
+            name="ck_game_turn_abilities_swap_secondary_valid"
+        ),
+        CheckConstraint(
+            "target_card_id IS NULL OR target_card_id <> source_card_id",
+            name="ck_game_turn_abilities_target_distinct_from_source"
+        ),
+        CheckConstraint(
+            "secondary_target_card_id IS NULL "
+            "OR secondary_target_card_id <> source_card_id",
+            name="ck_game_turn_abilities_secondary_distinct_from_source"
+        ),
+        CheckConstraint(
+            "target_card_id IS NULL OR secondary_target_card_id IS NULL "
+            "OR target_card_id <> secondary_target_card_id",
+            name="ck_game_turn_abilities_targets_distinct"
+        ),
+        CheckConstraint(
+            "undone_at IS NULL OR ("
+            "ability_type IN ('Peek', 'Spy') AND "
+            "confirmed_at IS NULL AND ended_at IS NOT NULL"
+            ")",
+            name="ck_game_turn_abilities_undo_valid"
+        )
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        primary_key=True
+    )
+
+    game_turn_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_turns.id"),
+        nullable=False
+    )
+
+    game_session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    game_round_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_rounds.id"),
+        nullable=False
+    )
+
+    sequence: Mapped[int] = mapped_column(
+        nullable=False
+    )
+
+    ability_type: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False
+    )
+
+    source_card_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_cards.id"),
+        nullable=False
+    )
+
+    decision_token: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        nullable=False
+    )
+
+    ability_deadline_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    target_card_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("game_cards.id"),
+        nullable=True
+    )
+
+    secondary_target_card_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("game_cards.id"),
+        nullable=True
+    )
+
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    undone_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True
     )

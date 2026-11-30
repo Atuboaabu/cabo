@@ -70,6 +70,11 @@ class ActiveTurnView(BaseModel):
     started_at: datetime
     deadline_at: datetime
 
+class PublicAbilityView(BaseModel):
+    ability_type: Literal["Peek", "Spy"]
+    target_owner_account_id: UUID
+    target_position: Annotated[int, Field(ge=0)]
+
 class GameView(BaseModel):
     id: UUID
     room_id: UUID
@@ -80,6 +85,7 @@ class GameView(BaseModel):
     draw_pile: DrawPileView
     discard_pile: DiscardPileView
     active_turn: ActiveTurnView | None
+    active_ability: PublicAbilityView | None = None
     initial_peek_deadline_at: datetime | None
     server_time: datetime
     schema_version: int = Field(ge=1)
@@ -136,6 +142,22 @@ class ReplacePlacementView(BaseModel):
     )
     main_card_side: Literal["Left", "Right"] | None = None
 
+class AbilityTargetContextView(BaseModel):
+    decision_token: UUID
+    ability_type: Literal["Peek", "Spy", "Swap"]
+    ability_deadline_at: datetime
+    peek_candidates: list[DecisionTargetView] = Field(default_factory=list)
+    spy_candidates: list[DecisionTargetView] = Field(default_factory=list)
+    swap_own_candidates: list[DecisionTargetView] = Field(default_factory=list)
+    swap_other_candidates: list[DecisionTargetView] = Field(default_factory=list)
+
+class AbilityRevealContextView(BaseModel):
+    decision_token: UUID
+    ability_type: Literal["Peek", "Spy"]
+    target_owner_account_id: UUID
+    target_position: Annotated[int, Field(ge=0)]
+    ability_deadline_at: datetime
+
 class DecisionContextView(BaseModel):
     game_session_id: UUID
     round_number: int = Field(ge=1)
@@ -146,6 +168,8 @@ class DecisionContextView(BaseModel):
         "ChooseAction",
         "HandleMainCard",
         "HandleReplacePlacement",
+        "ChooseAbilityTarget",
+        "ObserveAbilityReveal",
     ]
     main_card: MainCardDecisionView | None
     legal_actions: list[Literal[
@@ -157,13 +181,37 @@ class DecisionContextView(BaseModel):
         "ChooseNewCardPosition",
         "ChooseMainCardSide",
         "ChoosePenaltyCardSide",
+        "UsePeek",
+        "UseSpy",
+        "UseSwap",
+        "ConfirmPeekTarget",
+        "ConfirmSpyTarget",
+        "ConfirmSwapTargets",
+        "EndAbility",
+        "UndoAbilityDiscard",
     ]]
     replace_targets: list[DecisionTargetView]
     replace_placement: ReplacePlacementView | None = None
+    ability_targets: AbilityTargetContextView | None = None
+    ability_reveal: AbilityRevealContextView | None = None
     deadline_at: datetime
     server_time: datetime
     state_revision: int = Field(ge=0)
     schema_version: int = Field(default=1, ge=1)
+
+class AbilityRevealView(BaseModel):
+    game_session_id: UUID
+    round_number: int = Field(ge=1)
+    turn_id: UUID
+    turn_number: int = Field(gt=0)
+    account_id: UUID
+    ability_type: Literal["Peek", "Spy"]
+    target_owner_account_id: UUID
+    target_position: Annotated[int, Field(ge=0)]
+    value: int = Field(ge=0, le=13)
+    reveal_deadline_at: datetime
+    server_time: datetime
+    state_revision: int = Field(ge=0)
 
 class GameTurnTimeoutResult(BaseModel):
     status: Literal["Transitioned", "NotDue", "NotApplicable"]

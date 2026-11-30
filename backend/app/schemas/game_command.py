@@ -201,3 +201,130 @@ class CompleteReplacePlacementCommandRequest(BaseModel):
     request_id: UUID
     decision_token: UUID
     choice: ReplacePlacementChoice
+
+class DiscardDrawPileCardWithAbilityCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    ability: Literal["Peek", "Spy", "Swap"]
+
+class DiscardDrawPileCardWithAbilityCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class DiscardDrawPileCardWithAbilityCommandRequest(BaseModel):
+    request_id: UUID
+    ability: Literal["Peek", "Spy", "Swap"]
+
+class PeekAbilityTargetChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["PeekTarget"] = "PeekTarget"
+    position: Annotated[int, Field(ge=0)]
+
+class SpyAbilityTargetChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["SpyTarget"] = "SpyTarget"
+    owner_account_id: UUID
+    position: Annotated[int, Field(ge=0)]
+
+class SwapAbilityTargetChoice(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    kind: Literal["SwapTargets"] = "SwapTargets"
+    own_position: Annotated[int, Field(ge=0)]
+    other_owner_account_id: UUID
+    other_position: Annotated[int, Field(ge=0)]
+
+AbilityTargetChoice = Annotated[
+    PeekAbilityTargetChoice |
+    SpyAbilityTargetChoice |
+    SwapAbilityTargetChoice,
+    Field(discriminator="kind")
+]
+
+class ConfirmAbilityTargetCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    decision_token: UUID
+    target: AbilityTargetChoice
+
+class ConfirmAbilityTargetCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class ConfirmAbilityTargetCommandRequest(BaseModel):
+    request_id: UUID
+    decision_token: UUID
+    target: AbilityTargetChoice
+
+class EndAbilityCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    decision_token: UUID
+
+class EndAbilityCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class EndAbilityCommandRequest(BaseModel):
+    request_id: UUID
+    decision_token: UUID
+
+class UndoAbilityDiscardCommandPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid"
+    )
+
+    decision_token: UUID
+
+class UndoAbilityDiscardCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+
+class UndoAbilityDiscardCommandRequest(BaseModel):
+    request_id: UUID
+    decision_token: UUID
