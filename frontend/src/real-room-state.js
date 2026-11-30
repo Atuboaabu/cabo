@@ -14,7 +14,7 @@ const trace=(event,roomId,extra={})=>{
 
 export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthorized=()=>{},onStarted=()=>{},getAccountId=()=>null,createSocket=null,setTimeoutFn=globalThis.setTimeout,clearTimeoutFn=globalThis.clearTimeout,random=Math.random}={}) {
   const state={
-    roomId:null,view:null,pending:null,error:'',outcomeUnknown:false,
+    roomId:null,view:null,pending:null,error:'',errorCode:'',errorStatus:0,outcomeUnknown:false,
     joinCode:'',stale:false,quietRead:false,currentConfirmed:false
   };
   let generation=0,queuedRoomChange=false,queuedCloseVerification=false,queuedReturnVerification=false,notificationsPaused=false;
@@ -205,6 +205,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
     if(!keepLocator)save(null);
     state.currentConfirmed=confirmedEmpty;
     state.roomId=null;state.view=null;state.pending=null;state.error='';
+    state.errorCode='';state.errorStatus=0;
     state.outcomeUnknown=false;state.joinCode='';state.stale=false;state.quietRead=false;
     emit(silent?{silent:true}:undefined);
   }
@@ -213,6 +214,8 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
   }
   function failure(error,kind,action=null) {
     state.error=error?.message||'房间请求未完成，请稍后重试。';
+    state.errorCode=typeof error?.code==='string'?error.code:'';
+    state.errorStatus=Number.isInteger(error?.status)?error.status:0;
     if((error?.outcomeUnknown||error?.code==='ACCOUNT_ALREADY_INROOM') && kind!=='read'){
       state.currentConfirmed=false;
       state.outcomeUnknown=true;
@@ -255,6 +258,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       if(room.id.toLowerCase()!==id.toLowerCase())throw Error('服务端返回的房间 ID 不一致，请重新验证。');
       changed=JSON.stringify(state.view)!==JSON.stringify(room)||!!state.error||state.stale;
       state.roomId=id;state.view=room;state.currentConfirmed=true;state.error='';state.stale=false;
+      state.errorCode='';state.errorStatus=0;
       state.outcomeUnknown=false;
       save(id);
       reconcileRoomSocket(room);
@@ -301,6 +305,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       if(token!==generation)return false;
       if(room.id.toLowerCase()!==roomId.toLowerCase())throw Error('服务端返回的房间 ID 不一致，请重新验证。');
       state.view=room;state.currentConfirmed=true;state.error='';state.stale=false;state.outcomeUnknown=false;
+      state.errorCode='';state.errorStatus=0;
       reconcileRoomSocket(room);
       return true;
     }catch(error){
@@ -341,10 +346,13 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
         reconcileRoomSocket(room);
       }
       state.currentConfirmed=true;state.outcomeUnknown=false;state.error='';
+      state.errorCode='';state.errorStatus=0;
       return true;
     }catch(error){
       if(token!==generation||accountId!==getAccountId())return false;
       state.error=error?.message||'无法确认当前房间，请重试。';
+      state.errorCode=typeof error?.code==='string'?error.code:'';
+      state.errorStatus=Number.isInteger(error?.status)?error.status:0;
       state.currentConfirmed=false;state.view=null;
       if(error?.status===401)Promise.resolve().then(onUnauthorized).catch(()=>{});
       return false;
@@ -415,6 +423,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
         state.stale=false;
         state.outcomeUnknown=false;
         state.error='';
+        state.errorCode='';state.errorStatus=0;
         return true;
       }catch(error){
         if(token!==generation||queuedCloseVerification||queuedReturnVerification)return false;

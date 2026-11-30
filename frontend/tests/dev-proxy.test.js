@@ -213,3 +213,83 @@ test('Room proxy strict methods/UUIDs, POST+PUT Origin, Cookie, body and Auth re
  });
  assert.equal(oversized.status,413);
 });
+
+test('Game proxy forwards only exact GameView/result/private/context/command routes',async(t)=>{
+ const game='123e4567-e89b-12d3-a456-426614174010';
+ const request='123e4567-e89b-12d3-a456-426614174011';
+ const received=[];
+ const backend=createServer(async(req,res)=>{
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);
+  received.push({method:req.method,path:req.url,origin:req.headers.origin,
+   cookie:req.headers.cookie,body:Buffer.concat(chunks).toString()});
+  res.writeHead(200,{'Content-Type':'application/json'});
+  res.end(JSON.stringify({ok:true}));
+ });
+ const upstreamPort=await listen(backend);
+ t.after(()=>new Promise(resolve=>backend.close(resolve)));
+ const port=await findPort();
+ const child=await startProxy('http://127.0.0.1:'+upstreamPort,port);
+ t.after(()=>{child.kill();});
+ const base='http://127.0.0.1:'+port;
+ const origin='http://localhost:5173';
+ const cookie='session_token=browser-opaque';
+ const reads=[
+  '/games/'+game,
+  '/games/'+game+'/result',
+  '/games/'+game+'/initial-peek-view',
+  '/games/'+game+'/current-action-private-view',
+  '/games/'+game+'/decision-context',
+  '/games/'+game+'/ability-reveal'
+ ];
+ for(const path of reads){
+  const response=await fetch(base+path,{headers:{Cookie:cookie}});
+  assert.equal(response.status,200,path);
+  assert.deepEqual(await response.json(),{ok:true});
+  assert.equal(received.at(-1).method,'GET');
+  assert.equal(received.at(-1).path,path);
+  assert.equal(received.at(-1).cookie,cookie);
+ }
+ const commands=[
+  'initial-peek','complete-initial-peek','draw-from-drawpile','take-from-discardpile',
+  'discard-drawpile-card','single-card-replace','multi-card-replace',
+  'complete-replace-placement','discard-drawpile-card-with-ability',
+  'confirm-ability-target','end-ability','undo-ability-discard','call-cabo'
+ ];
+ for(const command of commands){
+  const path='/games/'+game+'/commands/'+command;
+  const response=await fetch(base+path,{
+   method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},
+   body:JSON.stringify({request_id:request})
+  });
+  assert.equal(response.status,200,path);
+  assert.equal(received.at(-1).method,'POST');
+  assert.equal(received.at(-1).path,path);
+  assert.equal(received.at(-1).origin,origin);
+  assert.equal(received.at(-1).cookie,cookie);
+  assert.deepEqual(JSON.parse(received.at(-1).body),{request_id:request});
+ }
+ const count=received.length;
+ const rejected=[
+  ['/games/'+game,'POST',405],
+  ['/games/'+game+'/result','POST',405],
+  ['/games/'+game+'/initial-peek-view','POST',405],
+  ['/games/'+game+'/commands/draw-from-drawpile','GET',405],
+  ['/games/'+game+'/commands/unknown','POST',404],
+  ['/games/'+game+'/commands/draw-from-drawpile/','POST',404],
+  ['/games/'+game+'/commands/draw-from-drawpile/extra','POST',404],
+  ['/games/'+game+'/result/','GET',404],
+  ['/games/'+game+'/result/extra','GET',404],
+  ['/games/not-a-uuid','GET',404],
+  ['/games','GET',404],
+  ['/games/anything/else','GET',404]
+ ];
+ for(const [path,method,status] of rejected){
+  const response=await fetch(base+path,{method});
+  assert.equal(response.status,status,method+' '+path);
+ }
+ assert.equal(received.length,count,'Rejected Game routes must not reach FastAPI');
+ const oversized=await fetch(base+'/games/'+game+'/commands/call-cabo',{
+  method:'POST',headers:{Origin:origin,Cookie:cookie},body:'X'.repeat(65537)
+ });
+ assert.equal(oversized.status,413);
+});

@@ -1,0 +1,277 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRealGameState} from '../src/real-game-state.js';
+
+const game='11111111-1111-4111-8111-111111111111';
+const room='22222222-2222-4222-8222-222222222222';
+const me='33333333-3333-4333-8333-333333333333';
+const bob='44444444-4444-4444-8444-444444444444';
+const turn='55555555-5555-4555-8555-555555555555';
+const turn2='55555555-5555-4555-8555-555555555556';
+const token='66666666-6666-4666-8666-666666666666';
+const far='2099-11-30T10:00:00Z';
+const farDeadline='2099-11-30T10:01:00Z';
+const accepted={status:'Accepted',replayed:false,reason:null,draw_pile_result:null,discard_pile_result:null};
+const storage=()=>{const entries=new Map();return {
+ entries,getItem(key){return entries.get(key)??null;},
+ setItem(key,value){entries.set(key,value);},removeItem(key){entries.delete(key);}
+}};
+function player(account_id,username,seat_index,hand){return {
+ account_id,username,seat_index,hand_cards:hand,initial_peek_completed:true,
+ initial_peek_confirmed_positions:[]
+};}
+function view(overrides={}){
+ return {
+  id:game,room_id:room,state:'Playing',phase:'PlayerTurn',viewer_account_id:me,
+  players:[
+   player(me,'Alice',0,[{position:0,face_up:false},{position:1,face_up:false}]),
+   player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:false}])
+  ],
+  draw_pile:{card_count:20},discard_pile:{card_count:1,top_card_value:5},
+  active_turn:{id:turn,turn_number:1,acting_account_id:me,started_at:far,deadline_at:farDeadline},
+  active_ability:null,cabo_caller_account_id:null,final_turns_remaining_account_ids:[],
+  initial_peek_deadline_at:null,server_time:far,schema_version:1,state_revision:4,
+  ...overrides
+ };
+}
+function context(overrides={}){
+ return {
+  game_session_id:game,round_number:1,turn_id:turn,turn_number:1,account_id:me,
+  decision_type:'ChooseAction',main_card:null,
+  legal_actions:['DrawFromDrawPile','TakeFromDiscardPile','CallCabo'],
+  replace_targets:[{owner_account_id:me,position:0,face_up:false}],
+  replace_placement:null,ability_targets:null,ability_reveal:null,
+  deadline_at:farDeadline,server_time:far,state_revision:4,schema_version:1,
+  ...overrides
+ };
+}
+const mainContext=context({
+ decision_type:'HandleMainCard',main_card:{source:'DrawPile'},
+ legal_actions:['DiscardDrawPileCard','SingleCardReplace','MultiCardReplace'],
+ replace_targets:[
+  {owner_account_id:me,position:0,face_up:false},
+  {owner_account_id:me,position:1,face_up:false}
+ ]
+});
+const resultCompleted={
+ game_session_id:game,state:'Completed',completed_at:far,active_round_number:null,
+ latest_completed_round:null,previous_rounds:[],
+ players:[
+  {account_id:me,username:'Alice',seat_index:0,game_total:10,score_reset_used:false},
+  {account_id:bob,username:'Bob',seat_index:1,game_total:18,score_reset_used:false}
+ ],winner_account_ids:[me],server_time:far
+};
+const resultPlaying={
+ ...resultCompleted,state:'Playing',completed_at:null,active_round_number:2,
+ winner_account_ids:[],latest_completed_round:null
+};
+function harness({
+ getGame=async()=>view(),getContext=async()=>context(),
+ privateValue=9,privateError=null,reveal=null,result=resultCompleted,
+ commandResponses={},getResult=async()=>result
+}={}){
+ const logs={game:0,context:0,private:0,reveal:0,result:0,sockets:0,commands:[]};
+ const api={
+  async getGame(){logs.game++;return getGame();},
+  async getDecisionContext(){logs.context++;return getContext();},
+  async getCurrentActionPrivateView(){logs.private++;if(privateError)throw privateError;return {value:privateValue};},
+  async getAbilityReveal(){logs.reveal++;if(!reveal)throw Object.assign(Error('no reveal'),{status:404});return reveal;},
+  async getResult(){logs.result++;return getResult();}
+ };
+ for(const name of ['drawFromDrawPile','takeFromDiscardPile','discardDrawPileCard','singleCardReplace',
+  'multiCardReplace','completeReplacePlacement','discardDrawPileCardWithAbility',
+  'confirmAbilityTarget','endAbility','undoAbilityDiscard','callCabo']){
+  api[name]=async(...args)=>{logs.commands.push([name,...args]);
+   const response=commandResponses[name];
+   if(response instanceof Error)throw response;
+   return response||accepted;};
+ }
+ const games=createRealGameState({
+  api,storage:storage(),getAccountId:()=>me,
+  createSocket:()=>({connect(){logs.sockets++;return true;},close(){}}),
+  setTimeoutFn:()=>1,clearTimeoutFn:()=>{},setIntervalFn:()=>1,clearIntervalFn:()=>{}
+ });
+ return {games,logs};
+}
+
+test('Enter syncs GameView then DecisionContext without inventing private values',async()=>{
+ const {games,logs}=harness();
+ assert.equal(await games.enter(game,room),true);
+ assert.equal(games.state.view.id,game);
+ assert.equal(games.state.context.decision_type,'ChooseAction');
+ assert.equal(games.state.currentActionValue,null);
+ assert.equal(logs.game,1);
+ assert.equal(logs.context,1);
+ assert.equal(logs.private,0);
+});
+
+test('An accepted draw refreshes authority and exposes the card only as a private value',async()=>{
+ let currentContext=context();
+ const {games,logs}=harness({
+  getGame:async()=>view({state_revision:5}),
+  getContext:async()=>currentContext,
+  privateValue:9
+ });
+ await games.enter(game,room);
+ currentContext=mainContext;
+ logs.commands.length=0;
+ assert.equal(await games.draw(),true);
+ assert.equal(logs.commands.length,1);
+ assert.equal(logs.commands[0][0],'drawFromDrawPile');
+ assert.match(logs.commands[0][1],/^[0-9a-f-]{36}$/i);
+ assert.equal(games.state.context.decision_type,'HandleMainCard');
+ assert.equal(games.state.currentActionValue,9);
+ assert.equal(games.state.command,null);
+ assert.equal(logs.game,2);
+ assert.equal(logs.private,1);
+});
+
+test('NotYetDetermined keeps the original request for retry and never auto-repeats',async()=>{
+ const responses={drawFromDrawPile:{
+  status:'NotYetDetermined',replayed:false,reason:null,
+  draw_pile_result:null,discard_pile_result:null
+ }};
+ const {games,logs}=harness({
+  getGame:async()=>view(),getContext:async()=>context(),commandResponses:responses
+ });
+ await games.enter(game,room);
+ assert.equal(await games.draw(),false);
+ assert.equal(games.state.outcomeUnknown,true);
+ assert.equal(games.state.command.unknown,true);
+ assert.equal(logs.commands.length,1);
+ const requestId=logs.commands[0][1];
+ assert.equal(logs.game,1,'uncertain write must not trigger an optimistic refresh');
+ // A different action cannot start while the first outcome is unknown.
+ assert.equal(await games.draw(),false);
+ assert.equal(logs.commands.length,1);
+ responses.drawFromDrawPile=accepted;
+ assert.equal(await games.retry(),true);
+ assert.equal(logs.commands.length,2);
+ assert.equal(logs.commands[1][1],requestId);
+ assert.equal(games.state.outcomeUnknown,false);
+ assert.equal(games.state.command,null);
+});
+
+test('409 for an ended GameView silently loads GameResult and clears all table secrets',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>{throw Object.assign(Error('game ended'),{status:409,code:'GAME_ALREADY_ENDED'});},
+  getContext:async()=>context(),result:resultCompleted
+ });
+ assert.equal(await games.enter(game,room),true);
+ assert.equal(games.state.terminal,true);
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.state.result.state,'Completed');
+ assert.equal(games.state.view,null);
+ assert.equal(games.state.context,null);
+ assert.equal(games.state.currentActionValue,null);
+ assert.equal(games.state.privateCards.size,0);
+ assert.equal(logs.result,1);
+});
+
+test('A non-acting viewer never requests DecisionContext or commands',async()=>{
+ let contextCalls=0;
+ const {games,logs}=harness({
+  getGame:async()=>view({active_turn:{id:turn,turn_number:1,acting_account_id:bob,
+   started_at:far,deadline_at:farDeadline}}),
+  getContext:async()=>{contextCalls++;return context();}
+ });
+ await games.enter(game,room);
+ assert.equal(contextCalls,0);
+ assert.equal(games.state.context,null);
+ assert.equal(await games.draw(),false);
+ assert.equal(logs.commands.length,0);
+});
+
+test('Replace selection is limited to server candidates and sends the multi positions',async()=>{
+ let current=view();
+ const {games,logs}=harness({
+  getGame:async()=>current,
+  getContext:async()=>mainContext,
+  commandResponses:{multiCardReplace:accepted}
+ });
+ await games.enter(game,room);
+ assert.equal(games.state.currentActionValue,9);
+ assert.equal(games.toggleReplace(2),false);
+ assert.equal(games.toggleReplace(0),true);
+ assert.equal(games.toggleReplace(1),true);
+ assert.deepEqual(games.state.replaceSelection,[0,1]);
+ assert.equal(await games.replaceSelected(),true);
+ assert.equal(logs.commands.at(-1)[0],'multiCardReplace');
+ assert.deepEqual(logs.commands.at(-1)[3],[0,1]);
+ assert.equal(games.state.replaceSelection.length,0);
+});
+
+test('Ability reveal is fetched only for Observe and cleared after ending the ability',async()=>{
+ const observe=context({
+  decision_type:'ObserveAbilityReveal',legal_actions:['EndAbility'],replace_targets:[],
+  ability_reveal:{decision_token:token,ability_type:'Peek',
+   target_owner_account_id:bob,target_position:0,ability_deadline_at:farDeadline}
+ });
+ let contextCalls=0;
+ const {games,logs}=harness({
+  getGame:async()=>view(),
+  getContext:async()=>contextCalls++===0?observe:context(),
+  reveal:{game_session_id:game,round_number:1,turn_id:turn,turn_number:1,account_id:me,
+   ability_type:'Peek',target_owner_account_id:bob,target_position:0,value:12,
+   reveal_deadline_at:farDeadline,server_time:far,state_revision:4}
+ });
+ await games.enter(game,room);
+ assert.equal(games.state.abilityReveal.value,12);
+ assert.equal(games.state.currentActionValue,null);
+ assert.equal(await games.endAbility(),true);
+ assert.equal(logs.commands.at(-1)[0],'endAbility');
+ assert.equal(logs.commands.at(-1)[3],token);
+ assert.equal(games.state.abilityReveal,null);
+});
+
+test('A 403 private view drops the drawn card instead of keeping it across turns',async()=>{
+ const {games}=harness({
+  getGame:async()=>view(),
+  getContext:async()=>mainContext,
+  privateError:Object.assign(Error('forbidden'),{status:403,code:'GAME_NOT_ACCESSIBLE'})
+ });
+ await games.enter(game,room);
+ assert.equal(games.state.currentActionValue,null);
+ assert.equal(games.state.context.decision_type,'HandleMainCard');
+});
+
+test('A pending draw value is discarded if the authoritative context belongs to a new turn',async()=>{
+ let currentView=view();
+ let currentContext=context();
+ let failRefresh=false;
+ const {games}=harness({
+  getGame:async()=>{
+   if(failRefresh){failRefresh=false;throw Object.assign(Error('offline'),{status:0});}
+   return currentView;
+  },
+  getContext:async()=>currentContext,
+  privateValue:11
+ });
+ await games.enter(game,room);
+ failRefresh=true;
+ const drawing=games.draw();
+ // The accepted draw must be recorded before the intentionally failed refresh.
+ await new Promise(resolve=>setImmediate(resolve));
+ await drawing;
+ assert.notEqual(games.state.currentActionValue,9);
+ currentView=view({state_revision:6,active_turn:{id:turn2,turn_number:2,
+  acting_account_id:me,started_at:far,deadline_at:farDeadline}});
+ currentContext={...mainContext,turn_id:turn2,turn_number:2};
+ await games.refresh();
+ assert.equal(games.state.context.turn_id,turn2);
+ assert.equal(games.state.currentActionValue,11);
+});
+
+test('Opening a Playing result preserves the GameView and can return to the table',async()=>{
+ const {games,logs}=harness({result:resultPlaying});
+ await games.enter(game,room);
+ assert.equal(await games.openResult(),false);
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.state.result.state,'Playing');
+ assert.equal(games.state.view.id,game);
+ assert.equal(games.state.terminal,false);
+ assert.equal(games.closeResult(),true);
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.view.id,game);
+ assert.equal(logs.result,1);
+});

@@ -1,6 +1,6 @@
 /**
  * CABO frontend-only development server.
- * Serves files on :5173 and proxies explicitly allowlisted Auth/Room routes to
+ * Serves files on :5173 and proxies explicitly allowlisted Auth/Room/Game routes to
  * FastAPI (:8000 by default). Cookie headers are relayed without parsing.
  * Never prints request bodies, passwords or verification codes.
  */
@@ -26,7 +26,7 @@ const routes = new Map([
   ['/auth/refresh', 'POST'],
   ['/rooms/current', 'GET']
 ]);
-// Exact Room API route shapes; do not permit arbitrary /rooms/* forwarding.
+// Exact Room/Game API route shapes; do not permit arbitrary /rooms/* or /games/* forwarding.
 const UUID_PART = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const roomRoutes = [
   ['POST', /^\/rooms$/],
@@ -38,8 +38,12 @@ const roomRoutes = [
   ['POST', new RegExp('^/rooms/'+UUID_PART+'/disband$','i')],
   ['POST', new RegExp('^/rooms/'+UUID_PART+'/start$','i')],
   ['GET', new RegExp('^/games/'+UUID_PART+'$','i')],
+  ['GET', new RegExp('^/games/'+UUID_PART+'/result$','i')],
   ['GET', new RegExp('^/games/'+UUID_PART+'/initial-peek-view$','i')],
-  ['POST', new RegExp('^/games/'+UUID_PART+'/commands/(initial-peek|complete-initial-peek)$','i')]
+  ['GET', new RegExp('^/games/'+UUID_PART+'/current-action-private-view$','i')],
+  ['GET', new RegExp('^/games/'+UUID_PART+'/decision-context$','i')],
+  ['GET', new RegExp('^/games/'+UUID_PART+'/ability-reveal$','i')],
+  ['POST', new RegExp('^/games/'+UUID_PART+'/commands/(initial-peek|complete-initial-peek|draw-from-drawpile|take-from-discardpile|discard-drawpile-card|single-card-replace|multi-card-replace|complete-replace-placement|discard-drawpile-card-with-ability|confirm-ability-target|end-ability|undo-ability-discard|call-cabo)$','i')]
 ];
 export function allowedProxyMethod(path) {
   return routes.get(path)||roomRoutes.find(([,rule])=>rule.test(path))?.[0]||null;
@@ -112,7 +116,7 @@ const server = createServer(async (req, res) => {
   }
   // Rejected Room paths cannot fall through to static-file serving.
   if(path==='/rooms'||path.startsWith('/rooms/')||path==='/games'||path.startsWith('/games/')){
-    fail(res,404,'Room API route not found');return;
+    fail(res,404,'Room/Game API route not found');return;
   }
   if (!['GET','HEAD'].includes(req.method)) { fail(res,405,'GET required');return; }
   let relative;

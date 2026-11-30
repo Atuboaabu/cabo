@@ -157,3 +157,28 @@ test('in-flight Room responses after logout cannot repopulate storage',async()=>
  assert.equal(rooms.state.view,null);
  assert.equal(store.getItem('cabo.lastRealRoomId'),null);
 });
+
+test('Restore exposes backend status/code for conflict UX and clears them after success',async()=>{
+ const store=storage();store.setItem('cabo.lastRealRoomId',id);
+ let fail=true;
+ const rooms=createRealRoomState({
+  api:{
+   async getCurrentRoom(){
+    if(fail)throw Object.assign(new Error('房间状态冲突，请刷新房间信息。'),
+     {status:409,code:'GAME_STATE_INVALID'});
+    return view;
+   },
+   async getRoom(){return view;}
+  },
+  storage:store,getAccountId:()=>account
+ });
+ assert.equal(await rooms.restore(),false);
+ assert.equal(rooms.state.errorStatus,409);
+ assert.equal(rooms.state.errorCode,'GAME_STATE_INVALID');
+ assert.equal(rooms.state.currentConfirmed,false);
+ fail=false;
+ assert.equal(await rooms.refresh(),true);
+ assert.equal(rooms.state.errorStatus,0);
+ assert.equal(rooms.state.errorCode,'');
+ assert.equal(rooms.state.currentConfirmed,true);
+});
