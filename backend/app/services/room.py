@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select, func, update
 from datetime import datetime, timezone
 
-from app.models import UserAccount, Room, RoomMember, GameSession
+from app.models import (UserAccount, Room, RoomMember, GameSession,
+                        GameRound, GameTurn, GameTurnAbility)
 from app.schemas import (ROOM_CODE_ALPHABET, RoomMemberView, RoomView,
                          RoomResponse, RoomReadyResponse)
 from app.exc import exceptions
@@ -234,11 +235,79 @@ def _close_room(
     )
     room.state = "Closed"
 
+
+def _reset_non_host_ready(
+    session: Session,
+    room: Room
+)->None:
+    session.execute(
+        update(RoomMember).where(
+            RoomMember.room_id == room.id,
+            RoomMember.left_at.is_(None),
+            RoomMember.account_id != room.host_account_id,
+        ).values(
+            is_ready=False
+        )
+    )
+
+
+# Callers hold the Room lock first; settlement locks GameSession before Room,
+# so racing a final settlement is resolved by PostgreSQL deadlock detection.
+def _abort_active_game(
+    session: Session,
+    room: Room
+)->UUID:
+    game_session = session.execute(
+        select(GameSession).where(
+            GameSession.room_id == room.id,
+            GameSession.state == "Playing",
+        ).with_for_update()
+    ).scalar_one_or_none()
+    if game_session is None:
+        raise exceptions.InvalidGameStateException()
+
+    now = datetime.now(timezone.utc)
+
+    active_turn = session.execute(
+        select(GameTurn).where(
+            GameTurn.game_session_id == game_session.id,
+            GameTurn.ended_at.is_(None),
+        ).with_for_update()
+    ).scalar_one_or_none()
+    if active_turn is not None:
+        session.execute(
+            update(GameTurnAbility).where(
+                GameTurnAbility.game_turn_id == active_turn.id,
+                GameTurnAbility.ended_at.is_(None),
+            ).values(
+                ended_at=now
+            )
+        )
+        active_turn.state = "Aborted"
+        active_turn.ended_at = now
+
+    active_rounds = session.execute(
+        select(GameRound).where(
+            GameRound.game_session_id == game_session.id,
+            GameRound.state.in_(
+                ("InitialReveal", "Playing", "FinalTurns", "Settling")
+            ),
+        ).with_for_update()
+    ).scalars().all()
+    for game_round in active_rounds:
+        game_round.state = "Aborted"
+        game_round.ended_at = now
+
+    game_session.state = "Aborted"
+    game_session.ended_at = now
+    game_session.state_revision += 1
+    return game_session.id
+
 def leave_room(
     session: Session,
     user_account: UserAccount,
     room_id: UUID,
-)->None:
+)->bool:
     try:
         room = session.execute(
             select(Room).where(
@@ -262,20 +331,35 @@ def leave_room(
         if room_member is None:
             raise exceptions.RequesterWrongException()
 
+        room_closed = False
         if user_account.id == room.host_account_id:
-            _close_room(session, room)
-        else:
+            successor = session.execute(
+                select(RoomMember).where(
+                    RoomMember.room_id == room.id,
+                    RoomMember.left_at.is_(None),
+                    RoomMember.account_id != room.host_account_id,
+                ).order_by(
+                    RoomMember.joined_at,
+                    RoomMember.seat_index,
+                ).limit(1).with_for_update()
+            ).scalar_one_or_none()
+
+            if successor is None:
+                _close_room(session, room)
+                room_closed = True
+            else:
+                room.host_account_id = successor.account_id
+        if not room_closed:
             session.execute(
                 update(RoomMember).where(
-                    RoomMember.room_id == room.id,
-                    RoomMember.account_id == user_account.id,
-                    RoomMember.left_at.is_(None)
+                    RoomMember.id == room_member.id,
                 ).values(
                     left_at = func.now()
                 )
             )
 
         session.commit()
+        return room_closed
     except Exception:
         session.rollback()
         raise
@@ -290,27 +374,20 @@ def execute_leave_room(
             token
         )
 
-        host_account_id = session.execute(
-            select(Room.host_account_id).where(
-                Room.id == room_id
-            )
-        ).scalar_one()
-        host_leave = (user.id == host_account_id)
-
-        leave_room(
+        room_closed = leave_room(
             session,
             user,
             room_id
         )
 
-        return user.id, host_leave
+        return user.id, room_closed
 
 def kick_room_member(
     session: Session,
     host_user: UserAccount,
     room_id: UUID,
     target_account_id: UUID
-)->None:
+)->UUID | None:
     try:
         room = session.execute(
             select(Room).where(
@@ -321,7 +398,7 @@ def kick_room_member(
         if room is None:
             raise exceptions.RoomNotExistException()
 
-        if room.state != "Lobby":
+        if room.state not in ("Lobby", "Playing"):
             raise exceptions.RoomStateNotLobbyException()
 
         host_member = session.execute(
@@ -350,17 +427,24 @@ def kick_room_member(
         if room_member is None:
             raise exceptions.TargetMemberNotExistException()
 
+        game_session_id: UUID | None = None
+        if room.state == "Playing":
+            game_session_id = _abort_active_game(session, room)
+            room.state = "Lobby"
+
         session.execute(
             update(RoomMember).where(
-                RoomMember.room_id == room.id,
-                RoomMember.account_id == target_account_id,
-                RoomMember.left_at.is_(None)
+                RoomMember.id == room_member.id,
             ).values(
                 left_at = func.now()
             )
         )
 
+        if game_session_id is not None:
+            _reset_non_host_ready(session, room)
+
         session.commit()
+        return game_session_id
     except Exception:
         session.rollback()
         raise
@@ -368,15 +452,15 @@ def kick_room_member(
 def execute_kick_room_member(
     token: str,
     room_id: UUID,
-    target_account_id: UUID
-)->None:
+    target_account_id: UUID,
+)->UUID | None:
     with Session(engine) as session:
         user = auth.get_authenticated_account(
             session,
             token
         )
 
-        kick_room_member(
+        return kick_room_member(
             session,
             user,
             room_id,
@@ -386,8 +470,8 @@ def execute_kick_room_member(
 def disband_room(
     session: Session,
     host_user: UserAccount,
-    room_id: UUID
-)->None:
+    room_id: UUID,
+)->UUID | None:
     try:
         room = session.execute(
             select(Room).where(
@@ -398,7 +482,7 @@ def disband_room(
         if room is None:
             raise exceptions.RoomNotExistException()
 
-        if room.state != "Lobby":
+        if room.state not in ("Lobby", "Playing"):
             raise exceptions.RoomStateNotLobbyException()
 
         host_member = session.execute(
@@ -414,24 +498,29 @@ def disband_room(
         if room.host_account_id != host_user.id:
             raise exceptions.RequesterWrongException()
 
+        game_session_id: UUID | None = None
+        if room.state == "Playing":
+            game_session_id = _abort_active_game(session, room)
+
         _close_room(session, room)
 
         session.commit()
+        return game_session_id
     except Exception:
         session.rollback()
         raise
 
 def execute_disband_room(
     token: str,
-    room_id: UUID
-)->None:
+    room_id: UUID,
+)->UUID | None:
     with Session(engine) as session:
         user = auth.get_authenticated_account(
             session,
             token
         )
 
-        disband_room(
+        return disband_room(
             session,
             user,
             room_id

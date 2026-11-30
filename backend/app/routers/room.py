@@ -7,8 +7,9 @@ from app.schemas import (RoomResponse, RoomJoinRequest, RoomReadyResponse, RoomR
 
 from app.depencicies import SessionDep, ActiveUserDep, OriginCheckDep
 from app.services import room, game
-from app.websocket.manager import room_manager
-from app.websocket.notification import notification_room_changed
+from app.websocket.manager import room_manager, game_manager
+from app.websocket.notification import (notification_room_changed,
+                                        notification_game_changed)
 from app.exc import exceptions
 
 router = APIRouter(
@@ -102,23 +103,23 @@ async def room_member_leave(
     if not token:
         raise exceptions.InvalidCookieException()
 
-    account_id, host_leave = await run_in_threadpool(
+    account_id, room_closed = await run_in_threadpool(
         room.execute_leave_room,
         token,
         room_id
     )
 
-    if not host_leave:
+    if room_closed:
+        await room_manager.room_disconnect(
+            room_id
+        )
+    else:
         await room_manager.account_disconnect(
             room_id,
             account_id
         )
 
         await notification_room_changed(room_id)
-    else:
-        await room_manager.room_disconnect(
-            room_id
-        )
 
 @router.post(
     "/{room_id}/members/{target_account_id}/kick",
@@ -134,12 +135,20 @@ async def kick_room_member(
     if not token:
         raise exceptions.InvalidCookieException()
 
-    await run_in_threadpool(
+    game_session_id = await run_in_threadpool(
         room.execute_kick_room_member,
         token,
         room_id,
         target_account_id
     )
+
+    if game_session_id is not None:
+        await notification_game_changed(game_session_id)
+
+        await game_manager.account_disconnect(
+            game_session_id,
+            target_account_id
+        )
 
     await room_manager.account_disconnect(
         room_id,
@@ -161,11 +170,18 @@ async def disband_room(
     if not token:
         raise exceptions.InvalidCookieException()
 
-    await run_in_threadpool(
+    game_session_id = await run_in_threadpool(
         room.execute_disband_room,
         token,
         room_id
     )
+
+    if game_session_id is not None:
+        await notification_game_changed(game_session_id)
+
+        await game_manager.game_disconnect(
+            game_session_id
+        )
 
     await room_manager.room_disconnect(
         room_id
