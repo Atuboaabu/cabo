@@ -7,7 +7,7 @@ from time import monotonic
 from threading import Event
 import signal
 
-from app.models import GameSession
+from app.models import GameRound, GameSession
 from app.database import engine
 from app.services.game import expire_initial_peek
 from app.logging_config import configure_logging
@@ -29,15 +29,18 @@ def find_expired_initial_game_ids(
 
     now = datetime.now(timezone.utc)
     game_ids = session.execute(
-        select(GameSession.id).where(
+        select(GameSession.id).join(
+            GameRound,
+            GameRound.game_session_id == GameSession.id
+        ).where(
             GameSession.state == "Playing",
-            GameSession.phase == "InitialPeek",
             GameSession.ended_at.is_(None),
-            GameSession.initial_peek_deadline_at.is_not(None),
-            GameSession.initial_peek_deadline_at <= now,
+            GameRound.state == "InitialReveal",
+            GameRound.initial_peek_deadline_at.is_not(None),
+            GameRound.initial_peek_deadline_at <= now,
             GameSession.id.not_in(exclude_game_ids)
         ).order_by(
-            GameSession.initial_peek_deadline_at,
+            GameRound.initial_peek_deadline_at,
             GameSession.id
         ).limit(
             limit=limit

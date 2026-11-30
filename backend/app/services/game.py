@@ -6,7 +6,7 @@ import random
 from collections import defaultdict
 
 from app.models import (UserAccount, Room, RoomMember,
-                        GameSession, GamePlayer, GameCard,
+                        GameSession, GamePlayer, GameRound, GameCard,
                         GameTurn)
 from app.exc import exceptions
 from app.schemas import (GameStartResponse, InitialPeekResult,
@@ -20,6 +20,12 @@ from app.services import auth, game_context
 from app.game_logic import (build_cabo_deck, shuffle_deck, deal_initial_cards,
                             INITIAL_PEEK_DURATION_SECONDS, TURN_DURATION_SECONDS)
 from app.database import engine
+
+ROUND_STATE_TO_LEGACY_PHASE = {
+    "InitialReveal": "InitialPeek",
+    "Playing": "PlayerTurn",
+    "Settling": "Settling",
+}
 
 def validate_start_game(
     session: Session,
@@ -84,13 +90,23 @@ def start_game(
             state="Playing",
             started_at=now,
             ended_at=None,
-            phase="InitialPeek",
-            initial_peek_deadline_at=None
         )
         session.add(game_session)
         session.flush()
 
         assert game_session.id is not None
+
+        game_round = GameRound(
+            game_session_id=game_session.id,
+            round_number=1,
+            state="InitialReveal",
+            starting_game_player_id=None,
+            initial_peek_deadline_at=None,
+            started_at=now,
+            ended_at=None,
+        )
+        session.add(game_round)
+        session.flush()
 
         game_players_by_seat: dict[int, GamePlayer] = {}
         for member in members:
@@ -112,6 +128,7 @@ def start_game(
         hand_cards = (
             GameCard(
                 game_session_id=game_session.id,
+                game_round_id=game_round.id,
                 value=card_value,
                 location="Hand",
                 owner_game_player_id=game_players_by_seat[seat_index].id,
@@ -124,6 +141,7 @@ def start_game(
 
         first_discard_card = GameCard(
             game_session_id=game_session.id,
+            game_round_id=game_round.id,
             value=initial_deal_result.first_discard,
             location="DiscardPile",
             owner_game_player_id=None,
@@ -135,6 +153,7 @@ def start_game(
         draw_cards = (
             GameCard(
                 game_session_id=game_session.id,
+                game_round_id=game_round.id,
                 value=card_value,
                 location="DrawPile",
                 owner_game_player_id=None,
@@ -145,7 +164,7 @@ def start_game(
         session.add_all(draw_cards)
         session.flush()
 
-        game_session.initial_peek_deadline_at = (
+        game_round.initial_peek_deadline_at = (
             datetime.now(timezone.utc) +
             timedelta(seconds=INITIAL_PEEK_DURATION_SECONDS)
         )
@@ -185,14 +204,16 @@ def apply_initial_peek(
     game_session_id: UUID,
     position: int
 )->InitialPeekResult:
-    game_session, game_player = game_context.get_locked_game_context(
-        session,
-        user_account,
-        game_session_id
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
     )
     
     if not (game_session.state == "Playing" 
-            and game_session.phase == "InitialPeek"
+            and game_round.state == "InitialReveal"
         ):
         raise exceptions.InvalidGameStateException()
     
@@ -202,6 +223,7 @@ def apply_initial_peek(
     game_card = session.execute(
         select(GameCard).where(
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.owner_game_player_id == game_player.id,
             GameCard.location == "Hand",
             GameCard.position == position,
@@ -215,8 +237,8 @@ def apply_initial_peek(
     ):
         raise exceptions.RepeatedPeekException(position)
 
-    if not (game_session.initial_peek_deadline_at is not None
-        and game_session.initial_peek_deadline_at > datetime.now(timezone.utc)
+    if not (game_round.initial_peek_deadline_at is not None
+        and game_round.initial_peek_deadline_at > datetime.now(timezone.utc)
     ):
         raise exceptions.InitialPeekExpiredException()
 
@@ -235,7 +257,7 @@ def apply_initial_peek(
         position=position,
         value=game_card.value,
         remaining_peek_count=remaining_peek_count,
-        deadline_at=game_session.initial_peek_deadline_at,
+        deadline_at=game_round.initial_peek_deadline_at,
     )
     return result
 
@@ -262,10 +284,12 @@ def initial_peek(
 
 def _create_first_game_turn(
     session: Session,
-    game_session: GameSession
+    game_session: GameSession,
+    game_round: GameRound,
 )->GameTurn:
     if not (game_session.state == "Playing" 
-        and game_session.phase == "InitialPeek"
+        and game_round.game_session_id == game_session.id
+        and game_round.state == "InitialReveal"
     ):
         raise exceptions.InvalidGameStateException()
 
@@ -287,19 +311,37 @@ def _create_first_game_turn(
     turn_created = session.execute(
         select(
             exists().where(
-                GameTurn.game_session_id == game_session.id,
+                GameTurn.game_round_id == game_round.id,
             )
         )
     ).scalar_one()
     if turn_created:
         raise exceptions.GameTurnAlreadyCreatedException()
     
-    first_player = random.choice(players)
+    if game_round.starting_game_player_id is None:
+        first_player = random.choice(players)
+        game_round.starting_game_player_id = first_player.id
+    else:
+        first_player = next(
+            (player for player in players
+             if player.id == game_round.starting_game_player_id),
+            None
+        )
+        if first_player is None:
+            raise exceptions.InvalidGameStateException()
+
+    last_turn_number = session.execute(
+        select(func.max(GameTurn.turn_number)).where(
+            GameTurn.game_session_id == game_session.id
+        )
+    ).scalar_one_or_none()
+
     now=datetime.now(timezone.utc)
     first_game_turn = GameTurn(
         game_session_id=game_session.id,
+        game_round_id=game_round.id,
         game_player_id=first_player.id,
-        turn_number=1,
+        turn_number=(last_turn_number or 0) + 1,
         state="AwaitingAction",
         started_at=now,
         deadline_at=now+timedelta(seconds=TURN_DURATION_SECONDS),
@@ -311,14 +353,16 @@ def _create_first_game_turn(
 
 def _transition_to_player_turn(
     session: Session,
-    game_session: GameSession
+    game_session: GameSession,
+    game_round: GameRound,
 )->GameTurn:
     first_game_turn = _create_first_game_turn(
         session,
-        game_session
+        game_session,
+        game_round
     )
 
-    game_session.phase = "PlayerTurn"
+    game_round.state = "Playing"
     session.flush()
 
     return first_game_turn
@@ -328,22 +372,24 @@ def apply_complete_initial_peek(
     user_account: UserAccount,
     game_session_id: UUID
 )->InitialPeekCompleteResult:
-    game_session, game_player = game_context.get_locked_game_context(
-        session,
-        user_account,
-        game_session_id
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
     )
 
     if not (game_session.state == "Playing" 
-        and game_session.phase == "InitialPeek"
+        and game_round.state == "InitialReveal"
     ):
         raise exceptions.InvalidGameStateException()
 
     if game_player.initial_peek_completed:
         raise exceptions.InitialPeekCompletedException()
 
-    if not (game_session.initial_peek_deadline_at is not None
-        and game_session.initial_peek_deadline_at > datetime.now(timezone.utc)
+    if not (game_round.initial_peek_deadline_at is not None
+        and game_round.initial_peek_deadline_at > datetime.now(timezone.utc)
     ):
         raise exceptions.InitialPeekExpiredException()
 
@@ -366,7 +412,8 @@ def apply_complete_initial_peek(
     if not has_uncompleted_players:
         _transition_to_player_turn(
             session,
-            game_session
+            game_session,
+            game_round
         )
 
     game_session.state_revision += 1
@@ -402,18 +449,24 @@ def expire_initial_peek(
             session,
             game_session_id
         )
+        game_round = (
+            game_context.get_active_round(session, game_session_id)
+            if game_session is not None
+            else None
+        )
 
         now = datetime.now(timezone.utc)
 
         if (game_session is None
             or game_session.ended_at is not None
             or game_session.state != "Playing"
-            or game_session.phase != "InitialPeek"
+            or game_round is None
+            or game_round.state != "InitialReveal"
         ):
             result = InitialPeekTimeoutResult(status="NotApplicable")
-        elif game_session.initial_peek_deadline_at is None:
+        elif game_round.initial_peek_deadline_at is None:
             raise exceptions.InvalidGameStateException()
-        elif game_session.initial_peek_deadline_at > now:
+        elif game_round.initial_peek_deadline_at > now:
             result = InitialPeekTimeoutResult(status="NotDue")
         else:
             session.execute(
@@ -427,7 +480,8 @@ def expire_initial_peek(
 
             _transition_to_player_turn(
                 session,
-                game_session
+                game_session,
+                game_round
             )
 
             game_session.state_revision += 1
@@ -445,13 +499,19 @@ def get_game_view(
     game_session_id: UUID,
 )->GameView:
     try:
-        game_session, viewer = game_context.get_locked_game_context(
-            session,
-            user_account,
-            game_session_id
+        game_session, viewer, game_round = (
+            game_context.get_locked_game_round_context(
+                session,
+                user_account,
+                game_session_id
+            )
         )
 
         if game_session.state != "Playing":
+            raise exceptions.InvalidGameStateException()
+
+        legacy_phase = ROUND_STATE_TO_LEGACY_PHASE.get(game_round.state)
+        if legacy_phase is None:
             raise exceptions.InvalidGameStateException()
 
         players_info = session.execute(
@@ -484,6 +544,7 @@ def get_game_view(
                 GameCard.owner_game_player_id == GamePlayer.id
             ).where(
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.location == "Hand",
                 GameCard.owner_game_player_id.in_(list(players_by_id.keys()))
             ).order_by(
@@ -526,7 +587,7 @@ def get_game_view(
                             game_player.initial_peek_1st_card_id,
                             game_player.initial_peek_2nd_card_id
                         ]
-                        if (game_session.phase == "InitialPeek"
+                        if (game_round.state == "InitialReveal"
                             and game_player.id == player_id
                             and card_id is not None
                             and game_card.id == card_id)
@@ -537,6 +598,7 @@ def get_game_view(
         draw_pile_card_count = session.execute(
             select(func.count()).where(
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.location == "DrawPile"
             ).select_from(
                 GameCard
@@ -547,6 +609,7 @@ def get_game_view(
         discard_top_card_value = session.execute(
             select(GameCard.value).where(
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.location == "DiscardPile"
             ).order_by(
                 GameCard.position.desc()
@@ -555,6 +618,7 @@ def get_game_view(
         discard_pile_count = session.execute(
             select(func.count()).where(
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.location == "DiscardPile"
             ).select_from(
                 GameCard
@@ -570,17 +634,18 @@ def get_game_view(
         game_turn = session.execute(
             select(GameTurn).where(
                 GameTurn.game_session_id==game_session_id,
+                GameTurn.game_round_id==game_round.id,
                 GameTurn.ended_at.is_(None)
             )
         ).scalar_one_or_none()
 
-        if game_session.phase == "InitialPeek":
+        if game_round.state == "InitialReveal":
             if game_turn is not None:
                 raise exceptions.InvalidGameStateException()
             
-            if game_session.initial_peek_deadline_at is None:
+            if game_round.initial_peek_deadline_at is None:
                 raise exceptions.InvalidGameStateException()
-        elif game_session.phase == "PlayerTurn":
+        elif game_round.state == "Playing":
             if game_turn is None:
                 raise exceptions.InvalidGameStateException()
 
@@ -595,7 +660,7 @@ def get_game_view(
                 started_at=game_turn.started_at,
                 deadline_at=game_turn.deadline_at
             )
-        elif game_session.phase == "Settling":
+        elif game_round.state == "Settling":
             if game_turn is not None:
                 raise exceptions.InvalidGameStateException()
         else:
@@ -605,15 +670,15 @@ def get_game_view(
             id=game_session.id,
             room_id=game_session.room_id,
             state=game_session.state,
-            phase=game_session.phase,
+            phase=legacy_phase,
             viewer_account_id=viewer.account_id,
             players=players_views,
             draw_pile=draw_pile_view,
             discard_pile=discard_pile_view,
             active_turn=active_turn_view,
             initial_peek_deadline_at=(
-                game_session.initial_peek_deadline_at
-                if game_session.phase == "InitialPeek"
+                game_round.initial_peek_deadline_at
+                if game_round.state == "InitialReveal"
                 else None
             ),
             server_time=datetime.now(timezone.utc),
@@ -634,20 +699,22 @@ def get_initial_peek_view(
     game_session_id: UUID,
 )->InitialPeekPrivateView:
     try:
-        game_session, game_player = game_context.get_locked_game_context(
-            session,
-            user_account,
-            game_session_id
+        game_session, game_player, game_round = (
+            game_context.get_locked_game_round_context(
+                session,
+                user_account,
+                game_session_id
+            )
         )
 
         if (game_session.state != "Playing" or 
-            game_session.phase != "InitialPeek"):
+            game_round.state != "InitialReveal"):
             raise exceptions.InvalidGameStateException()
         
         if game_player.initial_peek_completed:
             raise exceptions.InitialPeekCompletedException()
         
-        if game_session.initial_peek_deadline_at is None:
+        if game_round.initial_peek_deadline_at is None:
             raise exceptions.InvalidGameStateException()
         
         confirmed_card_ids = [
@@ -662,6 +729,7 @@ def get_initial_peek_view(
         confirmed_cards = session.execute(
             select(GameCard).where(
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.owner_game_player_id == game_player.id,
                 GameCard.location == "Hand",
                 GameCard.id.in_(confirmed_card_ids)
@@ -673,7 +741,7 @@ def get_initial_peek_view(
             raise exceptions.InvalidGameStateException()
         
         now = datetime.now(timezone.utc)
-        if game_session.initial_peek_deadline_at <= now:
+        if game_round.initial_peek_deadline_at <= now:
             raise exceptions.InitialPeekExpiredException()
         
         result = InitialPeekPrivateView(
@@ -687,7 +755,7 @@ def get_initial_peek_view(
                 for game_card in confirmed_cards
             ],
             remaining_peek_count=2-len(confirmed_card_ids),
-            deadline_at=game_session.initial_peek_deadline_at,
+            deadline_at=game_round.initial_peek_deadline_at,
             server_time=now
         )
         session.commit()
@@ -741,19 +809,22 @@ def apply_draw_from_drawpile(
     user_account: UserAccount,
     game_session_id: UUID,
 )->DrawPilePrivateView:
-    game_session, game_player = game_context.get_locked_game_context(
-        session,
-        user_account,
-        game_session_id
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
     )
 
     if (game_session.state != "Playing" or 
-        game_session.phase != "PlayerTurn"):
+        game_round.state != "Playing"):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
         select(GameTurn).where(
             GameTurn.game_session_id == game_session.id,
+            GameTurn.game_round_id == game_round.id,
             GameTurn.ended_at.is_(None)
         )
     ).scalar_one_or_none()
@@ -770,6 +841,7 @@ def apply_draw_from_drawpile(
     draw_card = session.execute(
         select(GameCard).where(
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.location == "DrawPile"
         ).order_by(
             GameCard.position
@@ -813,19 +885,22 @@ def get_current_action_private_view(
     game_session_id: UUID,
 )->DrawPilePrivateView:
     try:
-        game_session, game_player = game_context.get_locked_game_context(
-            session,
-            user_account,
-            game_session_id
+        game_session, game_player, game_round = (
+            game_context.get_locked_game_round_context(
+                session,
+                user_account,
+                game_session_id
+            )
         )
 
         if (game_session.state != "Playing" or 
-            game_session.phase != "PlayerTurn"):
+            game_round.state != "Playing"):
             raise exceptions.InvalidGameStateException()
 
         game_turn = session.execute(
             select(GameTurn).where(
                 GameTurn.game_session_id == game_session.id,
+                GameTurn.game_round_id == game_round.id,
                 GameTurn.ended_at.is_(None)
             )
         ).scalar_one_or_none()
@@ -846,6 +921,7 @@ def get_current_action_private_view(
             select(GameCard).where(
                 GameCard.id == game_turn.main_card_id,
                 GameCard.game_session_id == game_session_id,
+                GameCard.game_round_id == game_round.id,
                 GameCard.location == "PendingAction"
             )
         ).scalar_one_or_none()
@@ -865,19 +941,22 @@ def apply_take_from_discardpile(
     user_account: UserAccount,
     game_session_id: UUID,
 )->TakeFromDiscardPileResult:
-    game_session, game_player = game_context.get_locked_game_context(
-        session,
-        user_account,
-        game_session_id
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
     )
 
     if (game_session.state != "Playing" or 
-        game_session.phase != "PlayerTurn"):
+        game_round.state != "Playing"):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
         select(GameTurn).where(
             GameTurn.game_session_id == game_session.id,
+            GameTurn.game_round_id == game_round.id,
             GameTurn.ended_at.is_(None)
         )
     ).scalar_one_or_none()
@@ -894,6 +973,7 @@ def apply_take_from_discardpile(
     discard_card = session.execute(
         select(GameCard).where(
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.location == "DiscardPile"
         ).order_by(
             GameCard.position.desc()
@@ -919,19 +999,22 @@ def apply_single_card_replace(
     game_session_id: UUID,
     position: int,
 )->GameTurn:
-    game_session, game_player = game_context.get_locked_game_context(
-        session,
-        user_account,
-        game_session_id
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
     )
 
     if (game_session.state != "Playing" or 
-        game_session.phase != "PlayerTurn"):
+        game_round.state != "Playing"):
         raise exceptions.InvalidGameStateException()
 
     game_turn = session.execute(
         select(GameTurn).where(
             GameTurn.game_session_id == game_session.id,
+            GameTurn.game_round_id == game_round.id,
             GameTurn.ended_at.is_(None)
         )
     ).scalar_one_or_none()
@@ -952,6 +1035,7 @@ def apply_single_card_replace(
         select(GameCard).where(
             GameCard.id == game_turn.main_card_id,
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.location == "PendingAction"
         )
     ).scalar_one_or_none()
@@ -962,6 +1046,7 @@ def apply_single_card_replace(
         select(GameCard).where(
             GameCard.owner_game_player_id == game_player.id,
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.position == position,
             GameCard.location == "Hand"
         )
@@ -972,6 +1057,7 @@ def apply_single_card_replace(
     max_discard_position = session.execute(
         select(func.max(GameCard.position)).where(
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.location == "DiscardPile"
         )
     ).scalar_one_or_none()

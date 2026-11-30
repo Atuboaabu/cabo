@@ -24,10 +24,6 @@ class GameSession(Base):
             postgresql_where=text("state IN ('Starting', 'Playing')")
         ),
         CheckConstraint(
-            "phase IN ('InitialPeek', 'PlayerTurn', 'Settling')",
-            name="ck_game_sessions_phase"
-        ),
-        CheckConstraint(
             "state_revision >= 0",
             name="ck_game_sessions_state_revision_nonnegative"
         )
@@ -61,16 +57,6 @@ class GameSession(Base):
     )
 
     ended_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True
-    )
-
-    phase: Mapped[str] = mapped_column(
-        String(20),
-        nullable=False
-    )
-
-    initial_peek_deadline_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True
     )
@@ -158,6 +144,94 @@ class GamePlayer(Base):
         nullable=True
     )
 
+class GameRound(Base):
+    __tablename__ = "game_rounds"
+    __table_args__ = (
+        CheckConstraint(
+            "round_number >= 1",
+            name="ck_game_rounds_round_number_positive"
+        ),
+        UniqueConstraint(
+            "game_session_id",
+            "round_number",
+            name="uq_game_rounds_game_session_id_round_number"
+        ),
+        CheckConstraint(
+            "state IN ('InitialReveal', 'Playing', 'FinalTurns', "
+            "'Settling', 'Completed', 'Aborted')",
+            name="ck_game_rounds_state_inrange"
+        ),
+        CheckConstraint(
+            "(state IN ('InitialReveal', 'Playing', 'FinalTurns', 'Settling') "
+            "AND ended_at IS NULL) OR "
+            "(state IN ('Completed', 'Aborted') AND ended_at IS NOT NULL)",
+            name="ck_game_rounds_state_valid"
+        ),
+        CheckConstraint(
+            "ended_at IS NULL OR ended_at >= started_at",
+            name="ck_game_rounds_timestamp_valid"
+        ),
+        CheckConstraint(
+            "state IN ('InitialReveal', 'Aborted') "
+            "OR starting_game_player_id IS NOT NULL",
+            name="ck_game_rounds_starting_player_valid"
+        ),
+        Index(
+            "uq_game_rounds_active_game_session_id",
+            "game_session_id",
+            unique=True,
+            postgresql_where=text(
+                "state IN ('InitialReveal', 'Playing', 'FinalTurns', 'Settling')"
+            )
+        )
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        primary_key=True
+    )
+
+    game_session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    round_number: Mapped[int] = mapped_column(
+        nullable=False
+    )
+
+    state: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    starting_game_player_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("game_players.id"),
+        nullable=True
+    )
+
+    initial_peek_deadline_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
 class GameCard(Base):
     __tablename__="game_cards"
     __table_args__=(
@@ -197,6 +271,11 @@ class GameCard(Base):
 
     game_session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    game_round_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_rounds.id"),
         nullable=False
     )
 
@@ -291,6 +370,11 @@ class GameTurn(Base):
 
     game_session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("game_sessions.id"),
+        nullable=False
+    )
+
+    game_round_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("game_rounds.id"),
         nullable=False
     )
 

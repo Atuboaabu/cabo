@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.game_logic.config import TURN_DURATION_SECONDS
-from app.models import GameCard, GamePlayer, GameSession, GameTurn
+from app.models import GameCard, GamePlayer, GameRound, GameSession, GameTurn
 
 
 @dataclass(frozen=True)
@@ -19,10 +19,12 @@ class TurnAdvanceResult:
 def count_draw_pile_cards(
     session: Session,
     game_session_id: UUID,
+    game_round_id: UUID,
 ) -> int:
     return session.execute(
         select(func.count()).select_from(GameCard).where(
             GameCard.game_session_id == game_session_id,
+            GameCard.game_round_id == game_round_id,
             GameCard.location == "DrawPile",
         )
     ).scalar_one()
@@ -57,6 +59,7 @@ def select_next_game_player(
 def advance_turn_after_completion(
     session: Session,
     game_session: GameSession,
+    game_round: GameRound,
     completed_turn: GameTurn,
 ) -> TurnAdvanceResult:
     """Schedule the successor Turn, or enter Settling when the DrawPile is empty.
@@ -66,8 +69,14 @@ def advance_turn_after_completion(
     if completed_turn.game_session_id != game_session.id:
         raise RuntimeError("Completed Turn does not belong to this GameSession")
 
-    if game_session.state != "Playing" or game_session.phase != "PlayerTurn":
-        raise RuntimeError("GameSession is not in an active PlayerTurn phase")
+    if game_round.game_session_id != game_session.id:
+        raise RuntimeError("Active Round does not belong to this GameSession")
+
+    if game_session.state != "Playing" or game_round.state != "Playing":
+        raise RuntimeError("GameRound is not in an active Playing state")
+
+    if completed_turn.game_round_id != game_round.id:
+        raise RuntimeError("Completed Turn does not belong to the active Round")
 
     if completed_turn.state != "Completed" or completed_turn.ended_at is None:
         raise RuntimeError("Turn must be completed before scheduling a successor")
@@ -75,11 +84,12 @@ def advance_turn_after_completion(
     active_turn_count = session.execute(
         select(func.count()).select_from(GameTurn).where(
             GameTurn.game_session_id == game_session.id,
+            GameTurn.game_round_id == game_round.id,
             GameTurn.ended_at.is_(None),
         )
     ).scalar_one()
     if active_turn_count != 0:
-        raise RuntimeError("GameSession already has an active Turn")
+        raise RuntimeError("GameRound already has an active Turn")
 
     latest_turn_number = session.execute(
         select(func.max(GameTurn.turn_number)).where(
@@ -96,16 +106,17 @@ def advance_turn_after_completion(
     pending_action_card_count = session.execute(
         select(func.count()).select_from(GameCard).where(
             GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
             GameCard.location == "PendingAction",
         )
     ).scalar_one()
     if pending_action_card_count != 0:
         raise RuntimeError("Completed Turn still has a PendingAction card")
 
-    if count_draw_pile_cards(session, game_session.id) == 0:
+    if count_draw_pile_cards(session, game_session.id, game_round.id) == 0:
         # Temporary until GameRound settlement exists; PlayerTurn without an
         # active Turn would violate the GameView invariant.
-        game_session.phase = "Settling"
+        game_round.state = "Settling"
         session.flush()
         return TurnAdvanceResult(status="SettlingStarted", next_turn=None)
 
@@ -117,6 +128,7 @@ def advance_turn_after_completion(
     now = datetime.now(timezone.utc)
     next_turn = GameTurn(
         game_session_id=game_session.id,
+        game_round_id=game_round.id,
         game_player_id=next_player.id,
         turn_number=completed_turn.turn_number + 1,
         state="AwaitingAction",

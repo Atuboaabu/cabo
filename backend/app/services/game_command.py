@@ -685,9 +685,17 @@ def single_card_replace_command(
                 reason=reason
             )
 
+        game_round = game_context.get_active_round(
+            session,
+            game_session_id
+        )
+        if game_round is None:
+            raise exceptions.InvalidGameStateException()
+
         game_turn.advance_turn_after_completion(
             session,
             game_session,
+            game_round,
             completed_turn
         )
 

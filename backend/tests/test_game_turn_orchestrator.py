@@ -10,8 +10,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import (GameCard, GameCommandRequest, GamePlayer, GameSession,
-                        GameTurn, Room, UserAccount)
+from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
+                        GameSession, GameTurn, Room, UserAccount)
 from app.services import game, game_command, game_turn
 
 
@@ -24,6 +24,7 @@ engine = create_engine(
 @dataclass(frozen=True)
 class GameFixture:
     game_session_id: uuid.UUID
+    game_round_id: uuid.UUID
     account_by_seat: dict[int, uuid.UUID]
     player_by_seat: dict[int, uuid.UUID]
     acting_seat: int
@@ -53,6 +54,11 @@ def _cleanup(
             session.execute(
                 delete(GameCard).where(
                     GameCard.game_session_id == game_session_id
+                )
+            )
+            session.execute(
+                delete(GameRound).where(
+                    GameRound.game_session_id == game_session_id
                 )
             )
             session.execute(
@@ -121,7 +127,6 @@ def game_fixture(
             game_session = GameSession(
                 room_id=room.id,
                 state="Playing",
-                phase="PlayerTurn",
                 state_revision=5,
             )
             session.add(game_session)
@@ -153,11 +158,24 @@ def game_fixture(
                 if player.seat_index == acting_seat
             )
 
+            game_round = GameRound(
+                game_session_id=game_session.id,
+                round_number=1,
+                state="Playing",
+                starting_game_player_id=acting_player.id,
+                initial_peek_deadline_at=None,
+                started_at=now,
+                ended_at=None,
+            )
+            session.add(game_round)
+            session.flush()
+
             old_card: GameCard | None = None
             for player in players:
                 for position in range(4):
                     game_card = GameCard(
                         game_session_id=game_session.id,
+                        game_round_id=game_round.id,
                         value=(
                             7
                             if player.seat_index == acting_seat and position == 0
@@ -174,6 +192,7 @@ def game_fixture(
 
             main_card = GameCard(
                 game_session_id=game_session.id,
+                game_round_id=game_round.id,
                 value=11,
                 location="PendingAction",
                 owner_game_player_id=None,
@@ -185,6 +204,7 @@ def game_fixture(
             session.add(
                 GameCard(
                     game_session_id=game_session.id,
+                    game_round_id=game_round.id,
                     value=3,
                     location="DiscardPile",
                     owner_game_player_id=None,
@@ -197,6 +217,7 @@ def game_fixture(
                 session.add(
                     GameCard(
                         game_session_id=game_session.id,
+                        game_round_id=game_round.id,
                         value=4,
                         location="DrawPile",
                         owner_game_player_id=None,
@@ -211,6 +232,7 @@ def game_fixture(
             session.add(
                 GameTurn(
                     game_session_id=game_session.id,
+                    game_round_id=game_round.id,
                     game_player_id=acting_player.id,
                     turn_number=1,
                     state="AwaitingCardDecision",
@@ -224,6 +246,7 @@ def game_fixture(
 
             fixture = GameFixture(
                 game_session_id=game_session.id,
+                game_round_id=game_round.id,
                 account_by_seat=account_by_seat,
                 player_by_seat=player_by_seat,
                 acting_seat=acting_seat,
@@ -285,8 +308,11 @@ def test_replace_schedules_next_turn_clockwise(
             )
             assert game_session is not None
             assert game_session.state == "Playing"
-            assert game_session.phase == "PlayerTurn"
             assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Playing"
 
             turns = session.execute(
                 select(GameTurn).where(
@@ -373,8 +399,11 @@ def test_empty_draw_pile_enters_settling_without_successor():
             )
             assert game_session is not None
             assert game_session.state == "Playing"
-            assert game_session.phase == "Settling"
             assert game_session.state_revision == 6
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Settling"
 
             turns = session.execute(
                 select(GameTurn).where(
@@ -534,10 +563,14 @@ def test_scheduler_rejects_duplicate_advance():
                 )
             ).scalar_one()
 
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+
             with pytest.raises(RuntimeError, match="active Turn"):
                 game_turn.advance_turn_after_completion(
                     session,
                     game_session,
+                    game_round,
                     completed_turn,
                 )
             session.rollback()
@@ -574,8 +607,11 @@ def test_scheduler_failure_rolls_back_replace_and_request(monkeypatch):
             )
             assert game_session is not None
             assert game_session.state == "Playing"
-            assert game_session.phase == "PlayerTurn"
             assert game_session.state_revision == 5
+
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            assert game_round.state == "Playing"
 
             main_card = session.get(GameCard, fixture.main_card_id)
             old_card = session.get(GameCard, fixture.old_card_id)
@@ -680,6 +716,7 @@ def test_partial_unique_index_rejects_second_active_turn():
             session.add(
                 GameTurn(
                     game_session_id=fixture.game_session_id,
+                    game_round_id=fixture.game_round_id,
                     game_player_id=fixture.player_by_seat[fixture.acting_seat],
                     turn_number=2,
                     state="AwaitingAction",
