@@ -13,8 +13,9 @@ from app.config import settings
 from app.exc import exceptions
 from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
                         GameRoundResult, GameSession, GameTurn, GameTurnAbility,
-                        GameTurnReplace, Room, UserAccount)
+                        GameTurnReplace, Room, RoomMember, UserAccount)
 from app.services import game, game_command, game_turn
+from app.services import room as room_service
 from app.worker import game_timeout_worker
 
 
@@ -90,6 +91,11 @@ def _cleanup(
                 )
             )
         if room_id is not None:
+            session.execute(
+                delete(RoomMember).where(
+                    RoomMember.room_id == room_id
+                )
+            )
             session.execute(
                 delete(Room).where(Room.id == room_id)
             )
@@ -4033,6 +4039,31 @@ def _finish_cabo_round(
         ).status == "Accepted"
 
 
+def _add_room_members(
+    fixture: GameFixture,
+    ready_by_seat: dict[int, bool],
+) -> uuid.UUID:
+    with Session(engine) as session:
+        room_id = session.execute(
+            select(GameSession.room_id).where(
+                GameSession.id == fixture.game_session_id
+            )
+        ).scalar_one()
+        now = datetime.now(timezone.utc)
+        session.add_all([
+            RoomMember(
+                room_id=room_id,
+                account_id=fixture.account_by_seat[seat],
+                seat_index=seat,
+                is_ready=is_ready,
+                joined_at=now,
+            )
+            for seat, is_ready in ready_by_seat.items()
+        ])
+        session.commit()
+        return room_id
+
+
 def test_round_score_reset_at_exactly_100_applies_once():
     with game_fixture(
         seats=(0, 1),
@@ -4191,6 +4222,103 @@ def test_score_over_100_completes_game_and_result_view():
         ended_cabo = call_cabo(fixture, uuid.uuid4())
         assert ended_cabo.status == "Rejected"
         assert ended_cabo.reason == "GAME_ENDED"
+
+
+def test_game_completion_returns_room_to_lobby_and_resets_non_host_ready():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        room_id = _add_room_members(fixture, {0: True, 1: True})
+        _set_game_total(fixture, 1, 91)
+        _finish_cabo_round(fixture, (1,))
+
+        with Session(engine) as session:
+            room = session.get(Room, room_id)
+            assert room is not None
+            assert room.state == "Lobby"
+
+            members_by_seat = {
+                member.seat_index: member
+                for member in session.execute(
+                    select(RoomMember).where(
+                        RoomMember.room_id == room_id,
+                        RoomMember.left_at.is_(None),
+                    )
+                ).scalars().all()
+            }
+            assert members_by_seat[0].is_ready is True
+            assert members_by_seat[1].is_ready is False
+
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Completed"
+
+            host_user = session.get(
+                UserAccount,
+                fixture.account_by_seat[0],
+            )
+            assert host_user is not None
+            current_room = room_service.get_current_room(
+                session,
+                host_user,
+            )
+            assert current_room is not None
+            assert current_room.id == room_id
+            assert current_room.state == "Lobby"
+            assert current_room.game_session_id is None
+            assert {
+                member.seat_index: member.is_ready
+                for member in current_room.members
+            } == {0: True, 1: False}
+
+            with pytest.raises(exceptions.GameMembersNotReadyException):
+                game.validate_start_game(session, host_user, room_id)
+
+
+def test_next_round_keeps_room_in_playing_state():
+    with game_fixture(
+        seats=(0, 1),
+        acting_seat=0,
+        turn_state="AwaitingAction",
+        draw_pile_count=10,
+        hand_values_by_seat={
+            0: (1, 1, 1, 1),
+            1: (2, 2, 3, 3),
+        },
+    ) as fixture:
+        room_id = _add_room_members(fixture, {0: True, 1: True})
+        _finish_cabo_round(fixture, (1,))
+
+        with Session(engine) as session:
+            game_session = session.get(
+                GameSession,
+                fixture.game_session_id,
+            )
+            assert game_session is not None
+            assert game_session.state == "Playing"
+
+            room = session.get(Room, room_id)
+            assert room is not None
+            assert room.state == "Playing"
+
+            members = session.execute(
+                select(RoomMember).where(
+                    RoomMember.room_id == room_id,
+                    RoomMember.left_at.is_(None),
+                )
+            ).scalars().all()
+            assert len(members) == 2
+            assert all(member.is_ready for member in members)
 
 
 def test_game_result_keeps_full_detail_for_latest_round_only():

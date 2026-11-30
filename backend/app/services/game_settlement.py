@@ -4,14 +4,14 @@ from typing import Literal
 from uuid import UUID
 from collections import defaultdict
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
 from app.game_logic import (build_cabo_deck, shuffle_deck,
                             deal_initial_cards,
                             INITIAL_PEEK_DURATION_SECONDS)
 from app.models import (GameCard, GamePlayer, GameRound, GameRoundResult,
-                        GameSession, GameTurn)
+                        GameSession, GameTurn, Room, RoomMember)
 
 
 @dataclass(frozen=True)
@@ -149,6 +149,29 @@ def _start_next_round(
     ])
     session.flush()
     return next_round
+
+
+def _return_room_to_lobby(
+    session: Session,
+    room_id: UUID,
+)->None:
+    room = session.get(Room, room_id, with_for_update=True)
+    if room is None:
+        raise RuntimeError("GameSession has no Room")
+
+    if room.state != "Playing":
+        raise RuntimeError("Room is not in Playing state")
+
+    room.state = "Lobby"
+    session.execute(
+        update(RoomMember).where(
+            RoomMember.room_id == room.id,
+            RoomMember.left_at.is_(None),
+            RoomMember.account_id != room.host_account_id,
+        ).values(
+            is_ready=False
+        )
+    )
 
 
 def settle_round(
@@ -354,6 +377,7 @@ def settle_round(
         ]
         game_session.state = "Completed"
         game_session.ended_at = settled_at
+        _return_room_to_lobby(session, game_session.room_id)
         session.flush()
         return RoundSettlementResult(
             status="GameCompleted",
