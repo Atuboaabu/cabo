@@ -1,8 +1,9 @@
 import secrets
+from typing import Callable, TypeVar
 from uuid import UUID
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy import select, func, update
 from datetime import datetime, timezone
 
@@ -449,23 +450,45 @@ def kick_room_member(
         session.rollback()
         raise
 
+T = TypeVar("T")
+
+# Management operations lock Room then GameSession, while settlement locks
+# GameSession then Room, so racing a final settlement can deadlock (40P01).
+def run_room_management_with_retry(
+    operation: Callable[[Session], T],
+    session_factory: Callable[[], Session] | None = None,
+)->T:
+    create_session = session_factory or (lambda: Session(engine))
+    last_error: OperationalError | None = None
+    for _ in (0, 1):
+        try:
+            with create_session() as session:
+                return operation(session)
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "40P01":
+                raise
+            last_error = exc
+
+    raise exceptions.RoomOperationConflictException() from last_error
+
 def execute_kick_room_member(
     token: str,
     room_id: UUID,
     target_account_id: UUID,
 )->UUID | None:
-    with Session(engine) as session:
+    def operation(session: Session)->UUID | None:
         user = auth.get_authenticated_account(
             session,
             token
         )
-
         return kick_room_member(
             session,
             user,
             room_id,
             target_account_id
         )
+
+    return run_room_management_with_retry(operation)
 
 def disband_room(
     session: Session,
@@ -514,17 +537,18 @@ def execute_disband_room(
     token: str,
     room_id: UUID,
 )->UUID | None:
-    with Session(engine) as session:
+    def operation(session: Session)->UUID | None:
         user = auth.get_authenticated_account(
             session,
             token
         )
-
         return disband_room(
             session,
             user,
             room_id
         )
+
+    return run_room_management_with_retry(operation)
 
 def get_room_info(
     session: Session,

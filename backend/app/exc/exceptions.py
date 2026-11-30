@@ -48,6 +48,9 @@ class RoomStateNotLobbyException(Exception):
 class RoomIsFullException(Exception):
     pass
 
+class RoomOperationConflictException(Exception):
+    pass
+
 class RequesterWrongException(Exception):
     pass
 

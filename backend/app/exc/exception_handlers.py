@@ -199,6 +199,19 @@ def register_exception_handlers(app: FastAPI)->None:
             }
         )
     
+    @app.exception_handler(exceptions.RoomOperationConflictException)
+    async def room_operation_conflict_handle(
+        request: Request,
+        exc: exceptions.RoomOperationConflictException
+    ):
+        return JSONResponse(
+            status_code = status.HTTP_409_CONFLICT,
+            content = {
+                "code": "ROOM_OPERATION_CONFLICT",
+                "detail": "Room operation conflicted with a concurrent change, please retry"
+            }
+        )
+
     @app.exception_handler(exceptions.RequesterWrongException)
     async def requester_wrong_handle(
         request: Request,
