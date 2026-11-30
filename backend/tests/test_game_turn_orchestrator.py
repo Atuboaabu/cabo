@@ -15,6 +15,7 @@ from app.models import (GameCard, GameCommandRequest, GamePlayer, GameRound,
                         GameRoundResult, GameSession, GameTurn, GameTurnAbility,
                         GameTurnReplace, Room, UserAccount)
 from app.services import game, game_command, game_turn
+from app.worker import game_timeout_worker
 
 
 engine = create_engine(
@@ -4279,3 +4280,137 @@ def test_game_result_keeps_full_detail_for_latest_round_only():
                 "seat_index",
                 "round_score",
             }
+
+
+def test_find_expired_turn_ids_matches_only_due_turns():
+    with game_fixture(deadline_offset=timedelta(seconds=-1)) as expired, \
+            game_fixture(deadline_offset=timedelta(seconds=60)) as live:
+        with Session(engine) as session:
+            expired_ids = game_timeout_worker.find_expired_game_turn_ids(
+                session,
+                10,
+                [],
+            )
+            assert expired.game_session_id in expired_ids
+            assert live.game_session_id not in expired_ids
+
+
+def test_find_expired_turn_ids_matches_expired_ability_window():
+    with game_fixture(main_card_value=9) as fixture:
+        outcome = discard_with_ability(
+            fixture,
+            uuid.uuid4(),
+            "Spy",
+        )
+        assert outcome.status == "Accepted"
+
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            ability = session.execute(
+                select(GameTurnAbility).where(
+                    GameTurnAbility.game_turn_id == game_turn_row.id,
+                    GameTurnAbility.ended_at.is_(None),
+                )
+            ).scalar_one()
+            assert ability.ability_deadline_at <= game_turn_row.deadline_at
+
+            game_turn_row.deadline_at = (
+                datetime.now(timezone.utc) + timedelta(seconds=60)
+            )
+            ability.ability_deadline_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=1)
+            )
+            session.commit()
+
+        with Session(engine) as session:
+            expired_ids = game_timeout_worker.find_expired_game_turn_ids(
+                session,
+                10,
+                [],
+            )
+            assert fixture.game_session_id in expired_ids
+
+
+def test_find_expired_turn_ids_includes_final_turns():
+    with game_fixture(deadline_offset=timedelta(seconds=-1)) as fixture:
+        with Session(engine) as session:
+            game_round = session.get(GameRound, fixture.game_round_id)
+            assert game_round is not None
+            game_round.state = "FinalTurns"
+            game_round.cabo_caller_game_player_id = (
+                fixture.player_by_seat[fixture.acting_seat]
+            )
+            session.commit()
+
+        with Session(engine) as session:
+            expired_ids = game_timeout_worker.find_expired_game_turn_ids(
+                session,
+                10,
+                [],
+            )
+            assert fixture.game_session_id in expired_ids
+
+
+def test_find_expired_turn_ids_excludes_completed_turn():
+    with game_fixture(deadline_offset=timedelta(seconds=-1)) as fixture:
+        with Session(engine) as session:
+            game_turn_row = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id,
+                    GameTurn.ended_at.is_(None),
+                )
+            ).scalar_one()
+            game_turn_row.state = "Completed"
+            game_turn_row.ended_at = datetime.now(timezone.utc)
+            session.commit()
+
+        with Session(engine) as session:
+            expired_ids = game_timeout_worker.find_expired_game_turn_ids(
+                session,
+                10,
+                [],
+            )
+            assert fixture.game_session_id not in expired_ids
+
+
+def test_find_expired_turn_ids_excludes_completed_game():
+    with game_fixture(deadline_offset=timedelta(seconds=-1)) as fixture:
+        with Session(engine) as session:
+            game_session = session.get(GameSession, fixture.game_session_id)
+            assert game_session is not None
+            game_session.state = "Completed"
+            session.commit()
+
+        with Session(engine) as session:
+            expired_ids = game_timeout_worker.find_expired_game_turn_ids(
+                session,
+                10,
+                [],
+            )
+            assert fixture.game_session_id not in expired_ids
+
+
+def test_process_game_turn_timeout_transitions_due_turn(monkeypatch):
+    monkeypatch.setattr(game_timeout_worker, "engine", engine)
+    monkeypatch.setattr(game_timeout_worker, "retry_after_by_game_ids", {})
+
+    with game_fixture(deadline_offset=timedelta(seconds=-1)) as fixture:
+        transitioned_ids = game_timeout_worker.process_game_turn_timeout()
+
+        assert fixture.game_session_id in transitioned_ids
+
+        with Session(engine) as session:
+            turns = session.execute(
+                select(GameTurn).where(
+                    GameTurn.game_session_id == fixture.game_session_id
+                ).order_by(GameTurn.turn_number)
+            ).scalars().all()
+            assert len(turns) == 2
+            assert turns[0].state == "Completed"
+            assert turns[1].state == "AwaitingAction"
+            assert turns[1].game_player_id == fixture.player_by_seat[1]
