@@ -62,14 +62,14 @@
 | Completed | 正常结束，累计与赢家确定 |
 | Aborted | 由有效的房主管理操作提前终止，无赢家 |
 
-不设置 BetweenRounds / SettlingRound 独立状态。终局 Game 不能再次 Playing，Room 下次 Start 应新建 Game 并重置新局累计及重置资格。
+Game 不设 BetweenRounds / SettlingRound 独立状态；轮次间等待由下一 Round 的 RoundIntermission 状态承载，Game 保持 Playing。终局 Game 不能再次 Playing，Room 下次 Start 应新建 Game 并重置新局累计及重置资格。
 
 ### 3.2 转换
 
 | 当前 | 事件 | 下一状态 / 行为 |
 | --- | --- | --- |
 | 新 Game | 合法 Room Start | Playing；固定参与者与顺时针座次，自动开始首个 Round |
-| Playing | Round Completed，应用得分及重置后无人超过 100 | Playing；按跨轮顺序自动开始新 Round |
+| Playing | Round Completed，应用得分及重置后无人超过 100 | Playing；按跨轮顺序创建新 Round 并进入 RoundIntermission 等待（见 §4） |
 | Playing | Round Completed，应用得分及重置后有人超过 100 | Completed；确定赢家 |
 | Playing | 有效的 Playing Kick / Disband | Aborted；终止活动 Round / Turn 与查看权限 |
 | Completed / Aborted | 后续继续、覆盖正常终局 | 拒绝 |
@@ -83,9 +83,9 @@
 3. 在所有玩家加分与适用重置完成后，检查是否有人最终累计**大于 100**。
 4. 若达到 Game End，确定 Winner，Game Completed；后续 Kick / Disband 不得将其改为 Aborted。
 5. 若 Game 仍 Playing，先处理**下一 Round 正式启动前已经有效到达**的 Kick / Disband；若因此 Aborted，则不再启动新 Round。
-6. 若没有导致中止的有效管理操作，则按上一轮最终 Round Score 确定起始玩家并自动启动新 Round，进入其 InitialReveal。
+6. 若没有导致中止的有效管理操作，则按上一轮最终 Round Score 确定起始玩家并创建新 Round，进入其 RoundIntermission 轮次间等待；等待期不创建 Turn、不开始任何轮次计时。
 
-跨轮推进不可向玩家开放尚未创建的新 Round 的操作，也不得暴露不一致的部分累计结果。已正式 Completed 的 Round 不能被后来改成 Aborted；其得分不能因管理操作被跳过。
+跨轮推进不可向玩家开放尚未开始的 Round 的游戏行动（RoundIntermission 仅开放「进入下一轮」表示），也不得暴露不一致的部分累计结果。已正式 Completed 的 Round 不能被后来改成 Aborted；其得分不能因管理操作被跳过。
 
 房主管理操作若先于 Round Completed 正式成立，则活动 Round Aborted，不产生该轮正式得分。已 Completed 的 Game 不能再因管理操作改成 Aborted；其所属 Room 可按 Lobby 规则另行管理成员。
 
@@ -95,7 +95,7 @@
 
 Game End 触发：任何参与者最终累计超过 100（不是恰好等于 100）。Winner：全体参与者中最终累计最低者；并列比较最后一个 Completed Round 的最终 Round Score；仍并列则共同获胜。
 
-若继续 Game，选上一 Round **最终 Round Score 最低**者为新轮起始玩家；并列时从上一 Round 起始玩家**本人开始**沿顺时针选第一个并列最低者。不使用累计分数决定起始玩家。新 Round 自动开始，但其首个 Turn 仍须等待所有初始查看流程结束。
+若继续 Game，选上一 Round **最终 Round Score 最低**者为新轮起始玩家；并列时从上一 Round 起始玩家**本人开始**沿顺时针选第一个并列最低者。不使用累计分数决定起始玩家。新 Round 先进入 RoundIntermission：全部参与者表示进入下一轮时立即开始，否则自结算完成起 30 秒到期自动开始；开始后才进入 InitialReveal，其首个 Turn 仍须等待所有初始查看流程结束。
 
 ### 3.5 不变量
 
@@ -107,6 +107,8 @@ Game End 触发：任何参与者最终累计超过 100（不是恰好等于 100
 - G-I6：已 Completed Round 的结算应用与 Game End 检查先于后续管理操作；若 Game 已正常 Completed 不可改写。
 - G-I7：结算后 Game 未结束时，先处理下一轮启动前已经有效到达的 Kick / Disband，再决定是否自动启动新 Round。
 - G-I8：Game Playing 不意味着跨轮结算时已开放合法玩家操作。
+- G-I9：轮次间等待只由 RoundIntermission 承载；等待期不创建 Turn、不启动 45 / 90 秒计时；「全员表示」与「30 秒到期」竞争时只开始一次。
+- G-I10：已表示进入下一轮不可撤销；等待期有效 Kick / Disband 使 Game Aborted，不再开始下一轮。
 
 ## 4. Round 状态机
 
@@ -114,6 +116,7 @@ Game End 触发：任何参与者最终累计超过 100（不是恰好等于 100
 
 | 状态 | 业务含义 |
 | --- | --- |
+| RoundIntermission | 上一 Round 已 Completed 且 Game 未结束；下一轮已创建但尚未开始，等待全员表示或自结算完成起 30 秒到期 |
 | InitialReveal | 每名玩家的初始两牌秘密查看流程尚未全部终结 |
 | Playing | 正常行动，可在合法正常 Turn 起点呼叫 CABO |
 | FinalTurns | 已呼叫 CABO，呼叫者以外的玩家依顺时针依次完成最后行动 |
@@ -127,7 +130,9 @@ FinalTurns 是独立状态；不建立 EndingPending。抽牌堆是否为空是�
 
 | 当前 | 触发 / Guard | 下一状态 |
 | --- | --- | --- |
-| 新 Round | 洗牌发牌、发放初始查看机会 | InitialReveal |
+| 新 Round（Game 首个 Round） | 洗牌发牌、发放初始查看机会 | InitialReveal |
+| 新 Round（跨轮且 Game 未结束） | 上一 Round Completed 且无人超过 100；按跨轮顺序确定起始玩家 | RoundIntermission，不开始计时 |
+| RoundIntermission | 全员表示进入下一轮，或自结算完成起 30 秒到期 | InitialReveal，开始共享 45 秒初始查看计时 |
 | InitialReveal | 所有人主动结束/放弃或超时结束初始查看 | Playing，并授予起始玩家首个 Turn |
 | Playing | 普通 Turn 完成，抽牌堆仍有牌 | Playing，创建下一 Turn |
 | Playing | 合法 CABO 呼叫 Turn 完成 | FinalTurns，记呼叫者并安排剩余玩家 |
@@ -140,7 +145,7 @@ FinalTurns 是独立状态；不建立 EndingPending。抽牌堆是否为空是�
 
 ### 4.3 InitialReveal
 
-每轮重新洗牌、每人发四张背面牌；每人最多秘密查看两张**不同位置**的初始牌。全员共享本轮绝对 45 秒，自 Round 正式开放共同窗口起计；确认两张配额不自动个人 End。可提前结束（剩余机会作废），仍有未看机会时应提示二次确认；确认提示不暂停时限。断线不结束或重置机会。全部成员初始查看流程终结前不得创建首个 Turn，超时不表示实际看满两张。
+每轮重新洗牌、每人发四张背面牌；每人最多秘密查看两张**不同位置**的初始牌。全员共享本轮绝对 45 秒，自 RoundIntermission 结束、Round 正式开始时刻起计（首轮自开局起计）；确认两张配额不自动个人 End。可提前结束（剩余机会作废），仍有未看机会时应提示二次确认；确认提示不暂停时限。断线不结束或重置机会。全部成员初始查看流程终结前不得创建首个 Turn，超时不表示实际看满两张。
 
 ### 4.4 CABO 与 FinalTurns
 
@@ -167,6 +172,7 @@ Round 计算真实手牌总和、CABO 成败及处罚、最后主抽牌三张以
 - R-I5：Settling 不接收玩家游戏操作，Completed/Aborted 不可互转。
 - R-I6：活动 Turn 必须 Completed 才能正常 Settling；Game 中止可令活动 Turn 和 Round Aborted。
 - R-I7：一个 Completed Turn 的完成结果不能重复推进 Round 或创建多个后续 Turn。
+- R-I8：RoundIntermission 不创建 Turn、不消耗 45 / 90 秒；进入 InitialReveal 的开始转换只能发生一次。
 
 ## 5. Turn 状态机
 
@@ -282,7 +288,7 @@ Temporary Reveal 是特定步骤授予特定查看者、特定 Card 的限时权
 5. 已完成 Round 结算与 Game End 检查先于后续管理操作；Game 未结束时，下一 Round 启动之前先处理已有效到达的 Kick / Disband。
 6. Game 强制 Aborted 使当前活动 Round、Turn 中止、查看权限失效；已完成历史不回写为 Aborted。
 7. 多个 Round End 原因同时满足只结算一次；一个 Completed Turn 不能重复创建多个下一 Turn。
-8. 即使状态是 Playing，也不代表未授予行动权的用户可以操作；跨轮结算与 Turn 间的不可操作过渡不需要额外状态。
+8. 即使状态是 Playing，也不代表未授予行动权的用户可以操作；跨轮结算由 Round 的 RoundIntermission 承载等待与「进入下一轮」表示，Turn 间过渡不需要额外状态。
 
 ## 8. 验收场景
 
@@ -314,6 +320,11 @@ Temporary Reveal 是特定步骤授予特定查看者、特定 Card 的限时权
 | SM24 | 最后一名房主 Lobby Leave | Room Closed |
 | SM25 | Playing 房主普通 Leave 或断线 | Leave 拒绝；断线不转移房主、不解散 Room |
 | SM26 | 抽牌堆为空但活动 Replace 仍需选择方向 | 不拒绝当前合法放置选择；完成后 Settling |
+| SM27 | Round Completed 后 30 秒内未全员表示 | 下一 Round 停在 RoundIntermission；不创建 Turn、不启动 45/90 秒 |
+| SM28 | RoundIntermission 中全员依次表示进入下一轮 | 立即开始 InitialReveal，自此刻起算共享 45 秒 |
+| SM29 | RoundIntermission 30 秒到期仍有人未表示 | 自动开始下一轮；未表示者不获补偿时间 |
+| SM30 | RoundIntermission 中玩家断线重连，或表示后断线 | 已表示状态保留；30 秒不暂停、不重置 |
+| SM31 | 最后一人表示与 30 秒到期在边界竞争 | 服务器唯一裁决，只开始一次，不重复创建 Round/Turn |
 
 ## 9. 明确保留的待决边界
 
@@ -337,3 +348,10 @@ Temporary Reveal 是特定步骤授予特定查看者、特定 Card 的限时权
 - **Settling 及管理资格**：Round 正式 Settling 后禁止首次 Accepted 新普通 Turn Action；已在相应有效边界前取得资格的 Host Kick/Disband，先应用完成 Round 的成绩与 Game End，Game 仍 Playing 时再按权威顺序动态复核 Host/目标条件。Game 已 Completed 不能 Aborted。
 - **Start 与连接**：当前有效 Host 可以在符合 Ready 的其他成员暂时 Disconnected 时合法 Start；单 Player 仅一个有效连接，接管不自动补偿原领域效果。
 - 上述条款及明确的 Command/Result/Event/Player View 边界以 [`phase4-consolidated-contract.md`](phase4-consolidated-contract.md) 为统一补充；本文件原冻结与原子提交规则继续有效。
+
+## 12. 轮次间等待修订（2026-12-01）
+
+- 经用户确认：Game 未结束时，Round 正式 Completed 后不再立即进入下一轮 InitialReveal，而是创建下一 Round 并停在 RoundIntermission。
+- 自结算完成起最长 30 秒；每名参与者可表示一次「进入下一轮」（不可撤销）；全员表示立即开始，否则 30 秒到期自动开始。开始后才进入 InitialReveal，共享 45 秒自该时刻起算。
+- 等待期不创建 Turn、不开始任何轮次计时；普通 Gameplay Command 以专用原因 `ROUND_INTERMISSION` 拒绝；有效 Kick / Disband 依 G-I7 使 Game Aborted，不再开始下一轮。
+- 玩法依据：docs/game-rules.md §12 House Rule；可见性与命令契约见 docs/player-views.md 与 phase4-command-acceptance-matrix.md 的 2026-12-01 扩展。

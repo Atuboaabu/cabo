@@ -2,7 +2,7 @@
 
 > 状态：**已完成契约级静态复核并纳入仓库；未运行后端及端到端测试**。  
 > 对照文件：`docs/phase4-consolidated-contract.md`、仓库 `docs/game-rules.md`、`docs/domain-model.md`、`docs/state-machine.md`、`docs/player-views.md`。  
-> 覆盖基线：CM-1～CM-106，CM-I1～CM-I1005。命令名为逻辑名称而非 HTTP 或 WS 路径/字段。  
+> 覆盖基线：CM-1～CM-106，CM-I1～CM-I1005；另含 2026-12-01 轮次间等待扩展（H 节）。命令名为逻辑名称而非 HTTP 或 WS 路径/字段。  
 > 本矩阵不授权修改后端代码、数据库或规则。
 
 ## A. 全局核对列（适用于以下所有行）
@@ -127,6 +127,10 @@
 | F38 | 旧客户端理解 Event 但不理解当前 Player View 必需语义 | 不继续基于猜测 View 提交相关操作；独立授权的安全 Result 查询仍允许 | 通过 |
 | F39 | Game R1/R2 使用相同语义版本，R1 Decision Context 迟到 | 不允许在 R2 应用；完整 Game/Round/Turn/Decision 必须一致 | 通过 |
 | F40 | 玩家主动 End Spy 和 15s 截止在同一边界 | 只一个 Turn Completed，不复活秘密；不能额外直接披露结束原因 | 通过 |
+| F41 | RoundIntermission 中全员依次表示进入下一轮 | 立即进入 InitialReveal；共享 45 秒自开始时刻起算，不截短 | 通过 |
+| F42 | RoundIntermission 30 秒到期仍有人未表示 | 自动开始下一轮；未表示者无补偿时间，不重复开始 | 通过 |
+| F43 | 最后一人表示与 30 秒到期在边界竞争 | 唯一裁决只开始一次；不重复创建 Round/Turn | 通过 |
+| F44 | 等待期提交普通抽牌/替换/能力命令 | Rejected `ROUND_INTERMISSION`；无领域效果、不消耗倒计时 | 通过 |
 
 ## G. 冻结验收签收表
 
@@ -140,3 +144,13 @@
 | Phase 4 正式冻结 | **静态契约冻结候选** | 完成文档同步与静态审阅后可进入下一阶段；后端和端到端测试仍属于后续实现验收 |
 
 **审计判断**：未发现需新增游戏玩法 A/B 决策才能完成本矩阵的确定性冲突；缺少的是文档同步与正式签收。在线 Undo 与能力 15 秒已作为获批准的 House Rule/在线策略同步至规则 SoT；后续实现若与本矩阵不符，应先定位规则或实现差异。
+
+## H. 轮次间等待扩展（2026-12-01，经用户确认）
+
+> 状态：Phase 4 冻结后的玩法扩展；不修改既有 CM 与 F01～F40 的语义。玩法依据：docs/game-rules.md §12 House Rule；状态语义：docs/state-machine.md §12；可见性：docs/player-views.md §14。
+
+| ID | Command / 服务器事实 | G：合法前提 | S：正式效果 | R：拒绝/默认 | V：Public/Private | C：重试、竞合与终局 |
+|---|---|---|---|---|---|---|
+| I01 | ReadyForNextRound | Game Playing、当前 Round RoundIntermission、可信参与者、本人尚未表示 | 标记该玩家已表示（不可撤销）；若由此全员已表示，同事务开始下一轮 InitialReveal，共享 45 秒自此刻起算 | 非参与者/已开始/旧 Round/同请求不同内容拒绝；30 秒到期由服务器开始 | Pub 逐人 ready 状态与阶段转移；Priv 无 | 同请求幂等；最后表示与 30 秒到期唯一竞争，只开始一次 |
+| I02 | 等待期普通 Gameplay Command（服务器拒绝） | 当前 Round RoundIntermission | 拒绝且不产生领域效果、不消耗倒计时 | reason `ROUND_INTERMISSION`；过期请求安全拒绝 | Pub 无新增；Priv 无 | 不重开旧 Context；等待期 Kick/Disband 仍按 G-I7 处理 |
+| I03 | RoundIntermission 30 秒到期（服务器） | 自结算完成起 30 秒到期且仍在 RoundIntermission | 自动开始下一轮 InitialReveal，共享 45 秒自此刻起算 | 到期前已开始则不重复触发；有效 Kick/Disband 先成立则 Aborted 不开始 | Pub 阶段转移；Priv 无 | 同阶段只开始一次，不重复创建 Round/Turn |

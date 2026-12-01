@@ -21,6 +21,7 @@
 | --- | --- | --- |
 | Authoritative Domain State | 所有真实牌值、稳定内部 Card 身份、当前授权及必要历史 | 仅服务器，不是通用客户端负载 |
 | Ordinary Player View | 当前可公开的牌局、Room、Game、Round、Turn 进度 | 依可信身份为合法玩家构建 |
+| Round Intermission Progress | 轮次间等待阶段、每名参与者是否已表示进入下一轮、公共 30 秒截止 | 该 Game 的合法参与者 |
 | Public Event | 已正式成立、允许公开的动作事实；负载本身无秘密字段 | 当前有权接收的玩家 |
 | Acting Player Decision Context | 当前合法操作、候选目标、剩余选择及已确认不可撤销的任务事实 | 仅当前行动者 |
 | Current Action Private Result | 正在处理的 DrawPile 抽牌真实数字 | 仅当前行动者，按当前处理阶段授权 |
@@ -36,6 +37,7 @@
 ### 3.1 允许提供的当前信息
 
 - Room 当前状态、成员、房主和公开 Lobby Ready；Game 当前状态、固定参与者、座次、当前 Round 编号与公共阶段。
+- 轮次间等待（RoundIntermission）：当前 Round 阶段、每名参与者是否已表示进入下一轮、30 秒公共截止；下一轮隐藏牌不在普通视图出现。
 - 当前合法行动者、90 秒 Turn 的**整体权威截止进度**；无活动 Turn 时不能伪造一个。
 - CABO 呼叫者、FinalTurns 对当前合法调度仍有影响的公开事实。
 - 每人牌列**长度、位置顺序、正反面状态**；正面 Card 的真实数字；背面 Card 数字不在普通视图中出现。
@@ -153,6 +155,8 @@ Public Event 不提供可无限回溯的完整操作日志。已完成但错过�
 | 进度信息 | 可见性 |
 | --- | --- |
 | 当前行动者、Turn 90 秒整体截止、Room/Game/Round 当前公共阶段 | 公开 |
+| 轮次间等待：每名参与者是否已表示进入下一轮 | 公开 |
+| 轮次间 30 秒整体权威截止 | 公开（服务器裁决，客户端仅供显示） |
 | InitialReveal 每人的 45 秒精确剩余 | 仅本人 |
 | Peek/Spy 最多 15 秒精确剩余 | 仅当前授权查看者 |
 | 其他玩家完整内部 Turn 状态名 | 不提供 |
@@ -174,7 +178,7 @@ Public Event 不提供可无限回溯的完整操作日志。已完成但错过�
 4. Game 对**全部最终累计**完成 `>100` 终局判断及 Winner 选择。
 5. **以上完成后**才开放相互一致的 Latest Completed Round Result 与 Game Progress / Result；不能展示新 Round Score 搭配旧累计。
 6. 若 Game 尚未正常结束，按照 Phase 2 的 SM-G3，处理下一 Round 正式启动前已有效到达的 Kick/Disband；如果因此 Aborted，就不启动下一 Round。对外当前 Game 状态应反映最终有效结果，不得让旧 Playing 通知覆盖 Aborted。
-7. 若无中止，自动开始下一 Round InitialReveal；该轮新牌保持隐藏，上一轮最近完整结算仍可查询。
+7. 若无中止，创建下一 Round 并进入 RoundIntermission 等待；全员表示或自结算完成起 30 秒到期后才开始 InitialReveal。等待期不公开下一轮隐藏牌；上一轮最近完整结算仍可查询。
 
 业务开放一致性**不规定**多类通知的严格网络到达顺序，也不要求公开结算事件必须先于房主管理操作送达。命令/结果的新旧识别留待 Phase 4。
 
@@ -257,6 +261,9 @@ Public Event 不提供可无限回溯的完整操作日志。已完成但错过�
 | PV-A34 | Spy 候选含正面和背面 | 仅其他玩家背面候选，不提供隐藏数值 |
 | PV-A35 | Replace 多目标候选 | 不根据隐藏同值过滤合法失败组合 |
 | PV-A36 | InitialReveal 提前放弃剩余机会 | 防误触确认，45 秒继续走，普通视图不留秘密 |
+| PV-A37 | RoundIntermission 中部分玩家已表示 | 逐人公开 ready 与 30 秒截止；不提供任何下一轮牌值 |
+| PV-A38 | RoundIntermission 30 秒到期自动开始 | 公开进入 InitialReveal；45 秒自此刻起算，不补等待期时间 |
+| PV-A39 | 等待期断线重连 | 恢复当前 ready 状态与剩余截止；不恢复过期秘密，不重置倒计时 |
 
 ## 12. Phase 4 待决与非目标
 
@@ -280,3 +287,10 @@ Public Event 不提供可无限回溯的完整操作日志。已完成但错过�
 - **结束原因保密**：Peek/Spy 主动结束、15 秒或 90 秒结束均不通过 Turn Completed 公共事件的类型、来源或其他专有 Event 直接区分原因。
 - **历史与版本**：已完成 Game 的原 Participants 可以按独立有限保留政策查询正式终局；Game Player View、Decision Context、Public Event 等各自声明必需语义版本，同 Game 必需语义冻结；Lobby Room View 与在线通知另按 Lobby epoch 隔离；Command Result 与原结局/当前同步进展分别处理。
 - 上述契约以 [`phase4-consolidated-contract.md`](phase4-consolidated-contract.md) 和 [`phase4-command-acceptance-matrix.md`](phase4-command-acceptance-matrix.md) 为可核对的 Phase 4 审阅文档。
+
+## 14. 轮次间等待可见性修订（2026-12-01）
+
+- 经用户确认：轮次间等待（RoundIntermission）公开**每名参与者**是否已表示进入下一轮及自结算完成起的 30 秒公共截止；已表示不可撤销。
+- 等待期不开放普通游戏行动与秘密查看；下一轮隐藏牌不得出现在任何玩家视图或公共事件中。
+- 共享 45 秒 InitialReveal 自下一轮正式开始时刻起算；等待期不计入任何轮次时限。
+- 玩法依据：docs/game-rules.md §12 House Rule；状态语义依据：docs/state-machine.md §12。
