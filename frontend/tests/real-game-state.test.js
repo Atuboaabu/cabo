@@ -18,7 +18,7 @@ const storage=()=>{const entries=new Map();return {
 }};
 function player(account_id,username,seat_index,hand){return {
  account_id,username,seat_index,hand_cards:hand,initial_peek_completed:true,
- initial_peek_confirmed_positions:[]
+ initial_peek_confirmed_positions:[],next_round_ready:false
 };}
 function view(overrides={}){
  return {
@@ -80,7 +80,7 @@ function harness({
  };
  for(const name of ['drawFromDrawPile','takeFromDiscardPile','discardDrawPileCard','singleCardReplace',
   'multiCardReplace','completeReplacePlacement','discardDrawPileCardWithAbility',
-  'confirmAbilityTarget','endAbility','undoAbilityDiscard','callCabo']){
+  'confirmAbilityTarget','endAbility','undoAbilityDiscard','callCabo','readyForNextRound']){
   api[name]=async(...args)=>{logs.commands.push([name,...args]);
    const response=commandResponses[name];
    if(response instanceof Error)throw response;
@@ -314,4 +314,70 @@ test('Entering a game already in InitialPeek does not open a settlement popup',a
  assert.equal(games.state.showResult,false);
  assert.equal(games.state.roundPopup,false);
  assert.equal(logs.result,0);
+});
+
+const intermission=(overrides={})=>view({phase:'RoundIntermission',active_turn:null,
+ initial_peek_deadline_at:null,ready_deadline_at:farDeadline,
+ draw_pile:{card_count:0},discard_pile:{card_count:0,top_card_value:null},
+ players:[player(me,'Alice',0,[]),player(bob,'Bob',1,[])],...overrides});
+
+test('RoundIntermission clears table secrets, opens the round popup once and waits',async()=>{
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ assert.equal(games.state.showResult,false);
+ current=intermission({state_revision:5});
+ assert.equal(await games.refresh(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.view.phase,'RoundIntermission');
+ assert.equal(games.state.context,null);
+ assert.equal(games.state.currentActionValue,null);
+ assert.equal(games.state.readyRemainingSeconds>0,true);
+ assert.equal(logs.result,1);
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.state.roundPopup,true);
+ assert.equal(games.closeResult(),true);
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.view.phase,'RoundIntermission');
+ // All-ready (or expiry) start: the next round begins without a second popup.
+ current=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:farDeadline,state_revision:6});
+ assert.equal(await games.refresh(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.result,1,'the settlement popup opens only when the round ends');
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.view.phase,'InitialPeek');
+ assert.equal(games.state.readyDeadlineMs,null);
+});
+
+test('readyUp confirms once and is ignored while ready or outside the intermission',async()=>{
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying,
+  commandResponses:{readyForNextRound:accepted}});
+ await games.enter(game,room);
+ assert.equal(await games.readyUp(),false,'no ready action during an ordinary turn');
+ assert.equal(logs.commands.length,0);
+ current=intermission({state_revision:5});
+ await games.refresh();
+ current=intermission({state_revision:5,
+  players:[{...player(me,'Alice',0,[]),next_round_ready:true},player(bob,'Bob',1,[])]});
+ assert.equal(await games.readyUp(),true);
+ assert.equal(logs.commands.at(-1)[0],'readyForNextRound');
+ assert.match(logs.commands.at(-1)[1],/^[0-9a-f-]{36}$/i);
+ assert.equal(games.state.command,null);
+ assert.equal(games.state.view.players.find(p=>p.account_id===me).next_round_ready,true);
+ assert.equal(await games.readyUp(),false,'an already-ready player cannot confirm twice');
+ assert.equal(logs.commands.length,1);
+});
+
+test('A rejected ready keeps waiting and reports the authoritative reason',async()=>{
+ let current=intermission();
+ const {games,logs}=harness({getGame:async()=>current,
+  commandResponses:{readyForNextRound:{status:'Rejected',replayed:false,
+   reason:'INVALID_GAME_STATE',ready_result:null}}});
+ await games.enter(game,room);
+ assert.equal(await games.readyUp(),false);
+ assert.equal(logs.commands.length,1);
+ assert.equal(games.state.command,null);
+ assert.equal(games.state.error,'游戏状态已变化，请同步权威视图。');
+ assert.equal(games.state.view.phase,'RoundIntermission');
 });

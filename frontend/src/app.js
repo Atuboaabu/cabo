@@ -70,13 +70,19 @@ root.addEventListener('click',e=>{
 function updateRealGameClock(state){
  if(screen!=='real-game'||realAuthState!=='authenticated')return;
  const node=root.querySelector('[data-real-game-timer]');
+ const readyNode=root.querySelector('[data-real-game-ready-timer]');
  const abilityNode=root.querySelector('[data-real-game-ability-timer]');
  const phase=state.view?.phase;
- const seconds=phase==='InitialPeek'?state.remainingSeconds:
+ const seconds=phase==='RoundIntermission'?state.readyRemainingSeconds:
+  phase==='InitialPeek'?state.remainingSeconds:
   phase==='PlayerTurn'||phase==='FinalTurns'?state.turnRemainingSeconds:null;
  if(node&&seconds!=null){
   const text='⏱ '+timeText(seconds);
   if(node.textContent!==text)node.textContent=text;
+ }
+ if(readyNode&&state.readyRemainingSeconds!=null){
+  const text='⏱ '+timeText(state.readyRemainingSeconds);
+  if(readyNode.textContent!==text)readyNode.textContent=text;
  }
  if(abilityNode&&state.abilityRemainingSeconds!=null){
   const text=timeText(state.abilityRemainingSeconds);
@@ -828,6 +834,7 @@ root.addEventListener('click',e=>{
    return;
   }
   if(a==='realGameConfirmAbility'){void realGames.confirmAbility();return;}
+  if(a==='realGameReady'){void realGames.readyUp();return;}
   if(a==='realGameViewReveal'){revealOpen=true;render();return;}
   if(a==='realGameEndAbility'){void realGames.endAbility();return;}
   if(a==='realGameUndoAbility'){void realGames.undoAbility();return;}

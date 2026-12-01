@@ -31,13 +31,15 @@ const REASONS={
  ABILITY_UNDO_NOT_ALLOWED:'当前不能撤销本次弃牌。',
  ABILITY_UNDO_DISCARD_CHANGED:'弃牌堆已变化，不能撤销。',
  CABO_ALREADY_CALLED:'本轮已有人呼叫 CABO。',
- CABO_NOT_ALLOWED:'当前不能呼叫 CABO。'
+ CABO_NOT_ALLOWED:'当前不能呼叫 CABO。',
+ ROUND_INTERMISSION:'轮次尚未开始，请等待进入下一轮。'
 };
 const rejectionMessage=reason=>REASONS[reason]||('服务器未接受该操作'+(reason?'（'+reason+'）':'')+'，已同步。');
 const commandLabel=action=>({
  draw:'抽取牌堆',take:'取弃牌堆',discard:'弃掉抽到的牌',replace:'替换手牌',
  ability:'发动能力',placement:'完成放置',confirmAbility:'确认能力目标',
- endAbility:'结束能力',undoAbility:'撤销能力弃牌',callCabo:'呼叫 CABO'
+ endAbility:'结束能力',undoAbility:'撤销能力弃牌',callCabo:'呼叫 CABO',
+ readyNextRound:'进入下一轮'
 }[action]||'操作');
 const contextKey=c=>{
  if(!c)return '';
@@ -52,7 +54,8 @@ export function createRealGameState({
 }={}){
  const state={gameId:null,view:null,privateCards:new Map(),acceptedPositions:new Set(),remaining:2,loading:false,
   error:'',wsConnected:false,command:null,outcomeUnknown:false,deadlineMs:null,remainingSeconds:null,peekAllowed:false,
-  turnDeadlineMs:null,turnRemainingSeconds:null,context:null,currentActionValue:null,abilityReveal:null,
+  turnDeadlineMs:null,turnRemainingSeconds:null,readyDeadlineMs:null,readyRemainingSeconds:null,
+  context:null,currentActionValue:null,abilityReveal:null,
   abilityDeadlineMs:null,abilityRemainingSeconds:null,replaceSelection:[],abilitySelection:null,
   result:null,resultLoading:false,resultError:'',showResult:false,roundPopup:false,terminal:false};
  let generation=0,socket=null,pollTimer=null,clockTimer=null,reconnectTimer=null,reconnectAttempt=0;
@@ -97,6 +100,7 @@ export function createRealGameState({
   clearPrivate();resultRequest++;state.acceptedPositions.clear();state.view=null;state.loading=false;state.error='';
   state.wsConnected=false;state.command=null;state.outcomeUnknown=false;state.deadlineMs=null;
   state.remainingSeconds=null;state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
+  state.readyDeadlineMs=null;state.readyRemainingSeconds=null;
   state.context=null;state.currentActionValue=null;state.abilityReveal=null;state.abilityDeadlineMs=null;
   state.abilityRemainingSeconds=null;state.replaceSelection=[];state.abilitySelection=null;
   state.result=null;state.resultLoading=false;state.resultError='';state.showResult=false;state.roundPopup=false;state.terminal=false;
@@ -130,6 +134,12 @@ export function createRealGameState({
    // keyboard focus and repeatedly rebuild the live action panel.
    emit(wasAllowed===!!inWindow()?{tick:true}:undefined);
    if(expired&&pollTimer==null&&timeoutAttempts===0)pollAfterDeadline();
+   return;
+  }
+  if(state.view.phase==='RoundIntermission'){
+   const remaining=Math.max(0,Math.ceil((state.readyDeadlineMs-nowServer())/1000));
+   if(remaining!==state.readyRemainingSeconds){state.readyRemainingSeconds=remaining;emit({tick:true});}
+   if(nowServer()>=state.readyDeadlineMs&&pollTimer==null)pollAfterIntermission();
    return;
   }
   if(!ACTION_PHASES.includes(state.view.phase))return;
@@ -167,6 +177,22 @@ export function createRealGameState({
    timeoutAttempts++;
    await refresh();
    if(token===generation&&state.view?.phase==='InitialPeek')pollAfterDeadline();
+  },delay);
+ }
+ function pollAfterIntermission(){
+  if(pollTimer!=null)return;
+  if(state.view?.phase!=='RoundIntermission'||state.readyDeadlineMs==null)return;
+  if(nowServer()<state.readyDeadlineMs){
+   pollTimer=setTimeoutFn(()=>{pollTimer=null;pollAfterIntermission();},Math.min(1000,Math.max(50,state.readyDeadlineMs-nowServer())));return;
+  }
+  if(timeoutAttempts>=12){state.error='等待服务器开始下一轮超时；请点击同步状态。';emit();return;}
+  const token=generation;
+  const delay=timeoutAttempts<5?1500:4000;
+  pollTimer=setTimeoutFn(async()=>{
+   pollTimer=null;if(token!==generation||state.view?.phase!=='RoundIntermission')return;
+   timeoutAttempts++;
+   await refresh();
+   if(token===generation&&state.view?.phase==='RoundIntermission')pollAfterIntermission();
   },delay);
  }
  function scheduleReconnect(){
@@ -252,6 +278,7 @@ export function createRealGameState({
  }
  function applyInitialView(v){
   state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
+  state.readyDeadlineMs=null;state.readyRemainingSeconds=null;
   clearActionContext();
   state.deadlineMs=Date.parse(v.initial_peek_deadline_at);
   state.remainingSeconds=Math.max(0,Math.ceil((state.deadlineMs-nowServer())/1000));
@@ -269,8 +296,22 @@ export function createRealGameState({
   if(pollTimer!=null){clearTimeoutFn(pollTimer);pollTimer=null;}
   if(expired||state.remainingSeconds===0)pollAfterDeadline();
  }
- function applyTurnView(v){
+ function applyIntermissionView(v){
+  clearPrivate();state.acceptedPositions.clear();
+  state.deadlineMs=null;state.remainingSeconds=null;
+  state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
+  clearActionContext();
+  if(deadlineTimer!=null)clearTimeoutFn(deadlineTimer);deadlineTimer=null;
+  state.readyDeadlineMs=Date.parse(v.ready_deadline_at);
+  state.readyRemainingSeconds=Math.max(0,Math.ceil((state.readyDeadlineMs-nowServer())/1000));
+  timeoutAttempts=0;
+  if(clockTimer==null)clockTimer=setIntervalFn(updateClock,1000);
+  if(pollTimer!=null){clearTimeoutFn(pollTimer);pollTimer=null;}
+  if(nowServer()>=state.readyDeadlineMs)pollAfterIntermission();
+}
+function applyTurnView(v){
   clearPrivate();state.acceptedPositions.clear();state.deadlineMs=null;state.remainingSeconds=null;
+  state.readyDeadlineMs=null;state.readyRemainingSeconds=null;
   if(deadlineTimer!=null)clearTimeoutFn(deadlineTimer);deadlineTimer=null;
   const turnDeadline=Date.parse(v.active_turn?.deadline_at||'');
   state.turnDeadlineMs=Number.isFinite(turnDeadline)?turnDeadline:null;
@@ -424,6 +465,12 @@ export function createRealGameState({
    state.view=v;state.error='';state.loading=false;state.resultError='';
    resultRecheck=false;
    if(state.terminal){state.terminal=false;state.result=null;state.showResult=false;state.roundPopup=false;}
+   if(v.phase==='RoundIntermission'){
+    applyIntermissionView(v);
+    const roundEnded=previousPhase==='PlayerTurn'||previousPhase==='FinalTurns'||previousPhase==='Settling';
+    if(roundEnded)void loadResult({roundPopup:true});
+    emit();return true;
+   }
    if(v.phase==='InitialPeek'){
     applyInitialView(v);
     const roundEnded=previousPhase==='PlayerTurn'||previousPhase==='FinalTurns'||previousPhase==='Settling';
@@ -591,6 +638,16 @@ export function createRealGameState({
  function callCabo(){
   return !!state.context?.legal_actions.includes('CallCabo')&&startGameCommand('callCabo',{});
  }
+ function readyUp(){
+  if(!state.gameId||state.terminal||state.view?.phase!=='RoundIntermission'||
+     state.command||state.outcomeUnknown)return false;
+  const me=state.view.players.find(p=>p.account_id===getAccountId());
+  if(!me||me.next_round_ready)return false;
+  const command={scope:'game',action:'readyNextRound',payload:{},requestId:globalThis.crypto.randomUUID(),unknown:false};
+  state.command=command;state.outcomeUnknown=false;state.error='';
+  clearActionContext();
+  emit();return submitGame(command);
+ }
  function toggleReplace(position){
   const c=state.context;
   if(!c||c.decision_type!=='HandleMainCard'||state.command||state.outcomeUnknown||
@@ -645,6 +702,7 @@ export function createRealGameState({
    case 'endAbility':return api.endAbility(id,rid,p.decisionToken);
    case 'undoAbility':return api.undoAbilityDiscard(id,rid,p.decisionToken);
    case 'callCabo':return api.callCabo(id,rid);
+   case 'readyNextRound':return api.readyForNextRound(id,rid);
    default:return Promise.reject(Object.assign(new Error('未知游戏操作。'),{status:0,code:'INVALID_COMMAND'}));
   }
  }
@@ -766,6 +824,6 @@ export function createRealGameState({
  return {state,enter,restore,refresh,loadPrivate,peek:position=>runCommand('peek',position),
   complete:()=>runCommand('end'),retry,reset,onReturn,sync,clearPrivate,getStoredId:stored,
   draw,takeDiscard,discardDrawn,replaceSelected,useAbility,completePlacement,confirmAbility,
-  endAbility,undoAbility,callCabo,toggleReplace,clearSelection,selectPeekTarget,selectSpyTarget,
+  endAbility,undoAbility,callCabo,readyUp,toggleReplace,clearSelection,selectPeekTarget,selectSpyTarget,
   selectSwapOwn,selectSwapOther,openResult,closeResult,refreshResult};
 }

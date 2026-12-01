@@ -12,7 +12,7 @@ const now='2026-11-30T10:00:00Z';
 const deadline='2026-11-30T10:01:00Z';
 function player(account_id,username,seat_index,hand){return {
  account_id,username,seat_index,hand_cards:hand,initial_peek_completed:true,
- initial_peek_confirmed_positions:[]
+ initial_peek_confirmed_positions:[],next_round_ready:false
 };}
 function view(overrides={}){
  return {
@@ -395,6 +395,54 @@ test('FinalTurns shows the caller/remaining players and does not offer CABO',()=
  assert.ok(html.includes('data-action="realGameDraw"'));
 });
 
+function intermissionView(overrides={}){
+ return view({phase:'RoundIntermission',active_turn:null,ready_deadline_at:deadline,
+  draw_pile:{card_count:0},discard_pile:{card_count:0,top_card_value:null},
+  players:[
+   player(me,'Alice',0,[]),
+   {...player(bob,'Bob',1,[]),next_round_ready:true}
+  ],...overrides});
+}
+test('RoundIntermission replaces the felt with the waiting panel and ready action',()=>{
+ const html=realGameMarkup(state({
+  view:intermissionView(),context:null,turnRemainingSeconds:null,
+  readyRemainingSeconds:31
+ }));
+ assert.ok(html.includes('准备进入下一轮'));
+ assert.ok(html.includes('等待下一轮'),'the phase chip names the intermission');
+ assert.ok(html.includes('data-real-game-ready-timer'));
+ assert.ok(html.includes('已确认 1 / 2'));
+ assert.ok(html.includes('已确认'));
+ assert.ok(html.includes('等待确认'));
+ assert.ok(html.includes('data-action="realGameReady"'));
+ assert.ok(!html.includes('class="game-felt"'),'no empty table is rendered');
+ assert.ok(!html.includes('realGameDraw'));
+ assert.ok(!html.includes('data-action="realGameCallCabo"'));
+});
+test('An already-ready player waits without a second ready action',()=>{
+ const html=realGameMarkup(state({
+  view:intermissionView({players:[
+   {...player(me,'Alice',0,[]),next_round_ready:true},
+   player(bob,'Bob',1,[])
+  ]}),
+  context:null,turnRemainingSeconds:null,readyRemainingSeconds:12
+ }));
+ assert.ok(html.includes('已确认进入下一轮，等待其他玩家或倒计时结束'));
+ assert.ok(!html.includes('data-action="realGameReady"'));
+ assert.ok(html.includes('已确认 1 / 2'));
+});
+test('A pending or expired ready command disables the ready action',()=>{
+ const pending=realGameMarkup(state({
+  view:intermissionView(),context:null,turnRemainingSeconds:null,readyRemainingSeconds:20,
+  command:{scope:'game',action:'readyNextRound'}
+ }));
+ assert.ok(pending.includes('<button type="button" class="primary" data-action="realGameReady" disabled>'));
+ const expired=realGameMarkup(state({
+  view:intermissionView(),context:null,turnRemainingSeconds:null,readyRemainingSeconds:0
+ }));
+ assert.ok(expired.includes('<button type="button" class="primary" data-action="realGameReady" disabled>'));
+});
+
 test('ObserveAbilityReveal pops the private value as a dialog that can end viewing',()=>{
  const observe=context({
   decision_type:'ObserveAbilityReveal',legal_actions:['EndAbility'],replace_targets:[],
@@ -477,7 +525,7 @@ test('Aborted result has no winner, and Playing result is explicitly incomplete'
  assert.ok(playing.includes('返回对局'));
 });
 
-test('Round settlement popup shows the completed round scores and enters the next round',()=>{
+test('Round settlement popup shows the completed round scores and returns to the ready table',()=>{
  const playing=result({state:'Playing',completed_at:null,active_round_number:3,
   winner_account_ids:[]});
  const html=realGameMarkup(state({
@@ -486,7 +534,8 @@ test('Round settlement popup shows the completed round scores and enters the nex
  assert.ok(html.includes('轮次结算'));
  assert.ok(html.includes('第 2 轮结束'));
  assert.ok(html.includes('本轮得分已结算'));
- assert.ok(html.includes('进入第 3 轮'));
+ assert.ok(html.includes('第 3 轮开始'),'the popup explains the round starts after confirmation');
+ assert.ok(html.includes('返回牌桌'));
  assert.ok(html.includes('class="primary" data-action="realGameCloseResult"'));
  assert.ok(html.includes('第 2 轮结算'));
  assert.ok(html.includes('本轮得分'));

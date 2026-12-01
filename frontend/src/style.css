@@ -1263,3 +1263,20 @@ input::placeholder{color:#7d867b}
  .real-table .game-felt{min-height:606px}
  .real-table .table-zone{min-height:618px}
 }
+
+/* Round intermission: server-authoritative waiting room between rounds. */
+.intermission-zone{display:grid;place-items:center;border-radius:32px}
+.intermission-panel{width:min(560px,100%);text-align:center}
+.intermission-copy{font:14px/1.7 system-ui,sans-serif;margin:0 0 18px}
+.intermission-clock{display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:18px}
+.intermission-clock .timer{background:rgba(20,80,93,.08);border-color:rgba(180,157,99,.6);color:#14505D;font-size:16px}
+.intermission-clock small{font:12px system-ui,sans-serif;color:#6D7B76}
+.intermission-list{list-style:none;margin:0 0 20px;padding:0;display:grid;gap:8px;text-align:left}
+.intermission-player{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid rgba(138,99,46,.24);border-radius:12px;background:rgba(255,249,237,.6)}
+.intermission-player .player-bubble{width:32px;height:32px;font-size:14px;border-width:2px}
+.intermission-player small{color:#6D7B76}
+.intermission-ready{margin-left:auto;font:700 11px system-ui,sans-serif;color:#8a8172}
+.intermission-player.is-ready{border-color:#91b79a;background:#eef5ea}
+.intermission-player.is-ready .intermission-ready{color:#2E8B57}
+.intermission-actions{justify-content:center}
+.intermission-note{margin:0;font:13px system-ui,sans-serif;color:#6D7B76}

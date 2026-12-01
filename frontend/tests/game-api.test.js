@@ -11,11 +11,11 @@ const token='66666666-6666-4666-8666-666666666666';
 const request='77777777-7777-4777-8777-777777777777';
 const now='2026-11-30T10:00:00Z';
 const later='2026-11-30T10:00:30Z';
-const outcome={status:'Accepted',replayed:false,reason:null,draw_pile_result:null,discard_pile_result:null};
+const outcome={status:'Accepted',replayed:false,reason:null,draw_pile_result:null,discard_pile_result:null,ready_result:null};
 
 const player=(account_id,username,seat_index,hand_cards)=>({
  account_id,username,seat_index,hand_cards,initial_peek_completed:true,
- initial_peek_confirmed_positions:[]
+ initial_peek_confirmed_positions:[],next_round_ready:false
 });
 function gameView(overrides={}){
  return {
@@ -27,7 +27,7 @@ function gameView(overrides={}){
   draw_pile:{card_count:10},discard_pile:{card_count:2,top_card_value:5},
   active_turn:{id:turn,turn_number:1,acting_account_id:me,started_at:now,deadline_at:later},
   active_ability:null,cabo_caller_account_id:null,final_turns_remaining_account_ids:[],
-  initial_peek_deadline_at:null,server_time:now,schema_version:1,state_revision:3,
+  initial_peek_deadline_at:null,ready_deadline_at:null,server_time:now,schema_version:2,state_revision:3,
   ...overrides
  };
 }
@@ -115,6 +115,62 @@ test('GameView rejects hidden cards that leak value or violate phase shape',asyn
  await assert.rejects(badAbilityApi.getGame(game),e=>e.code==='INVALID_RESPONSE');
 });
 
+test('GameView accepts the RoundIntermission phase with ready fields',async()=>{
+ const intermission=gameView({
+  phase:'RoundIntermission',active_turn:null,
+  players:[
+   player(me,'Alice',0,[]),
+   {...player(bob,'Bob',1,[]),next_round_ready:true}
+  ],
+  draw_pile:{card_count:0},discard_pile:{card_count:0,top_card_value:null},
+  ready_deadline_at:later
+ });
+ const {api}=apiFor(intermission);
+ assert.equal((await api.getGame(game)).phase,'RoundIntermission');
+ const v1=gameView({schema_version:1});
+ delete v1.ready_deadline_at;
+ v1.players.forEach(p=>{delete p.next_round_ready;});
+ const {api:v1Api}=apiFor(v1);
+ assert.equal((await v1Api.getGame(game)).schema_version,1);
+});
+
+test('RoundIntermission views must carry a ready deadline and a settled shape',async()=>{
+ const intermission=overrides=>gameView({phase:'RoundIntermission',active_turn:null,
+  players:[
+   player(me,'Alice',0,[]),
+   player(bob,'Bob',1,[])
+  ],
+  draw_pile:{card_count:0},discard_pile:{card_count:0,top_card_value:null},
+  ready_deadline_at:later,...overrides});
+ const noDeadline=apiFor(intermission({ready_deadline_at:null}));
+ await assert.rejects(noDeadline.api.getGame(game),e=>e.code==='INVALID_RESPONSE');
+ const withTurn=apiFor(intermission({active_turn:{id:turn,turn_number:1,
+  acting_account_id:me,started_at:now,deadline_at:later}}));
+ await assert.rejects(withTurn.api.getGame(game),e=>e.code==='INVALID_RESPONSE');
+ const missingFlag=intermission();
+ delete missingFlag.players[0].next_round_ready;
+ const missingFlagApi=apiFor(missingFlag);
+ await assert.rejects(missingFlagApi.api.getGame(game),e=>e.code==='INVALID_RESPONSE');
+ const v1Intermission=apiFor(intermission({schema_version:1}));
+ await assert.rejects(v1Intermission.api.getGame(game),e=>e.code==='INVALID_RESPONSE');
+});
+
+test('Ready outcomes are typed and the command posts only request_id',async()=>{
+ const {api,calls}=apiFor({status:'Accepted',replayed:false,reason:null,
+  ready_result:{all_players_ready:false}});
+ const out=await api.readyForNextRound(game,request);
+ assert.equal(out.ready_result.all_players_ready,false);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].url,'https://games.example/games/'+game+'/commands/ready-for-next-round');
+ assert.equal(calls[0].options.method,'POST');
+ assert.deepEqual(JSON.parse(calls[0].options.body),{request_id:request});
+ const {api:rejected}=apiFor({status:'Rejected',replayed:false,reason:'INVALID_GAME_STATE',ready_result:null});
+ assert.equal((await rejected.readyForNextRound(game,request)).status,'Rejected');
+ const {api:bad}=apiFor({status:'Accepted',replayed:false,reason:null,
+  ready_result:{all_players_ready:'yes'}});
+ await assert.rejects(bad.readyForNextRound(game,request),e=>e.code==='INVALID_RESPONSE');
+});
+
 test('DecisionContext validates each decision shape and the ChooseAction alternatives',async()=>{
  const {api}=apiFor(decision());
  assert.equal((await api.getDecisionContext(game)).decision_type,'ChooseAction');
@@ -177,7 +233,8 @@ test('Every command uses the exact route, method and request payload',async()=>{
     other_owner_account_id:bob,other_position:1}}],
   ['endAbility',[token],'end-ability',{decision_token:token}],
   ['undoAbilityDiscard',[token],'undo-ability-discard',{decision_token:token}],
-  ['callCabo',[],'call-cabo',{}]
+  ['callCabo',[],'call-cabo',{}],
+  ['readyForNextRound',[],'ready-for-next-round',{}]
  ];
  for(const [method,args,suffix,payload] of cases){
   const {api,calls}=apiFor(outcome);
@@ -220,6 +277,7 @@ test('Malformed local command arguments never send a request',async()=>{
  assert.throws(()=>api.confirmAbilityTarget(game,request,token,
   {kind:'PeekTarget',position:0,extra:true}),GameApiError);
  assert.throws(()=>api.initialPeek(game,'not-a-uuid',0),GameApiError);
+ assert.throws(()=>api.readyForNextRound(game,'not-a-uuid'),GameApiError);
  assert.equal(calls.length,0);
 });
 

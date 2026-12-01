@@ -9,7 +9,7 @@ const nonNegative=x=>integer(x)&&x>=0;
 const cardValue=x=>integer(x)&&x>=0&&x<=13;
 const oneOf=(x,values)=>values.includes(x);
 const listOf=(x,fn,min=0,max=Infinity)=>Array.isArray(x)&&x.length>=min&&x.length<=max&&x.every(fn);
-const PHASES=['InitialPeek','PlayerTurn','FinalTurns','Settling'];
+const PHASES=['RoundIntermission','InitialPeek','PlayerTurn','FinalTurns','Settling'];
 const DECISION_TYPES=['ChooseAction','HandleMainCard','HandleReplacePlacement','ChooseAbilityTarget','ObserveAbilityReveal'];
 const LEGAL_ACTIONS=[
  'DrawFromDrawPile','TakeFromDiscardPile','CallCabo','DiscardDrawPileCard','SingleCardReplace',
@@ -31,10 +31,12 @@ function validCard(c){
 function validTarget(t){
  return obj(t)&&uuid(t.owner_account_id)&&nonNegative(t.position)&&typeof t.face_up==='boolean';
 }
-function validPlayer(p){
+function validPlayer(p,version){
  return obj(p)&&uuid(p.account_id)&&typeof p.username==='string'&&
   integer(p.seat_index)&&p.seat_index>=0&&p.seat_index<=3&&
   typeof p.initial_peek_completed==='boolean'&&
+  (version<2||typeof p.next_round_ready==='boolean')&&
+  (p.next_round_ready===undefined||typeof p.next_round_ready==='boolean')&&
   listOf(p.initial_peek_confirmed_positions,n=>integer(n)&&n>=0&&n<=3,0,2)&&
   listOf(p.hand_cards,validCard);
 }
@@ -48,9 +50,11 @@ function validPublicAbility(a){
 }
 function validGame(v,id){
  return obj(v)&&uuid(v.id)&&v.id.toLowerCase()===id.toLowerCase()&&uuid(v.room_id)&&
-  v.state==='Playing'&&oneOf(v.phase,PHASES)&&uuid(v.viewer_account_id)&&
-  integer(v.schema_version)&&v.schema_version===1&&integer(v.state_revision)&&v.state_revision>=0&&
-  date(v.server_time)&&listOf(v.players,validPlayer,2,4)&&
+  v.state==='Playing'&&oneOf(v.phase,PHASES)&&
+  integer(v.schema_version)&&v.schema_version>=1&&v.schema_version<=2&&
+  (v.schema_version>=2||v.phase!=='RoundIntermission')&&
+  uuid(v.viewer_account_id)&&integer(v.state_revision)&&v.state_revision>=0&&
+  date(v.server_time)&&listOf(v.players,p=>validPlayer(p,v.schema_version),2,4)&&
   new Set(v.players.map(p=>p.account_id)).size===v.players.length&&
   v.players.some(p=>p.account_id===v.viewer_account_id)&&
   obj(v.draw_pile)&&nonNegative(v.draw_pile.card_count)&&
@@ -59,6 +63,11 @@ function validGame(v,id){
   (v.discard_pile.card_count===0)=== (v.discard_pile.top_card_value===null)&&
   (v.initial_peek_deadline_at===null||date(v.initial_peek_deadline_at))&&
   (v.phase!=='InitialPeek'||date(v.initial_peek_deadline_at))&&
+  (v.phase!=='RoundIntermission'||
+   (v.active_turn===null&&v.initial_peek_deadline_at===null&&date(v.ready_deadline_at)))&&
+  (v.schema_version<2?
+   (v.ready_deadline_at===undefined||v.ready_deadline_at===null):
+   (v.ready_deadline_at===null||date(v.ready_deadline_at)))&&
   (v.active_ability===null||validPublicAbility(v.active_ability))&&
   (v.cabo_caller_account_id===null||uuid(v.cabo_caller_account_id))&&
   listOf(v.final_turns_remaining_account_ids,uuid)&&
@@ -178,6 +187,7 @@ function validOutcome(v,kind){
  if(kind==='complete')return v.complete_result===null||(obj(v.complete_result)&&typeof v.complete_result.all_players_completed==='boolean');
  if(kind==='draw')return v.draw_pile_result===null||validValueResult(v.draw_pile_result);
  if(kind==='take')return v.discard_pile_result===null||validValueResult(v.discard_pile_result);
+ if(kind==='ready')return v.ready_result===null||(obj(v.ready_result)&&typeof v.ready_result.all_players_ready==='boolean');
  return true;
 }
 function validChoice(c){
@@ -283,6 +293,7 @@ export function createGameApi({baseUrl=getAuthApiBaseUrl(),fetchImpl=globalThis.
    if(!uuid(decisionToken))throw new GameApiError('能力凭据无效。');
    return command(id,requestId,'undo-ability-discard','plain',{decision_token:decisionToken});
   },
-  callCabo:(id,requestId)=>command(id,requestId,'call-cabo','plain')
+  callCabo:(id,requestId)=>command(id,requestId,'call-cabo','plain'),
+  readyForNextRound:(id,requestId)=>command(id,requestId,'ready-for-next-round','ready')
  };
 }

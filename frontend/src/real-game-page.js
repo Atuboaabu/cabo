@@ -19,7 +19,7 @@ export const timeText=seconds=>{
  const n=Math.max(0,Math.ceil(seconds||0));
  return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 };
-const phaseLabel=phase=>({InitialPeek:'初始查看',PlayerTurn:'玩家回合',FinalTurns:'最后行动',Settling:'轮次结算'}[phase]||phase);
+const phaseLabel=phase=>({RoundIntermission:'等待下一轮',InitialPeek:'初始查看',PlayerTurn:'玩家回合',FinalTurns:'最后行动',Settling:'轮次结算'}[phase]||phase);
 const abilityName=type=>({Peek:'Peek',Spy:'Spy',Swap:'Swap'}[type]||type);
 function abilityBadge(ability,accessible=false){
  return '<span class="card-ability"'+(accessible?'':' aria-hidden="true"')+'><b>'+esc(ability.name)+'</b><small>'+esc(ability.label)+'</small></span>';
@@ -285,6 +285,28 @@ function tableStatus(s,g,me,{initial,settling,active,turnExpired}){
  if(!lines.length)return '';
  return '<div class="table-status">'+lines.join('')+'</div>';
 }
+function intermissionMarkup(s,g,me){
+ const locked=!!s.command||s.outcomeUnknown;
+ const expired=s.readyRemainingSeconds===0;
+ const players=[...g.players].sort((a,b)=>a.seat_index-b.seat_index);
+ const readyCount=players.filter(p=>p.next_round_ready).length;
+ const rows=players.map(p=>'<li class="intermission-player'+(p.next_round_ready?' is-ready':'')+'">'+
+  '<span class="player-bubble" aria-hidden="true">'+esc((p.username[0]||'?').toUpperCase())+'</span>'+
+  '<strong>'+esc(p.username)+'</strong>'+(p.account_id===me.account_id?'<small class="intermission-you">你</small>':'')+
+  '<span class="intermission-ready">'+(p.next_round_ready?'已确认':'等待确认')+'</span></li>').join('');
+ const action=me.next_round_ready
+  ?'<p class="intermission-note" role="status">已确认进入下一轮，等待其他玩家或倒计时结束…</p>'
+  :button('进入下一轮','realGameReady','primary',locked||expired);
+ return '<div class="table-zone intermission-zone"><section class="paper-card intermission-panel" aria-labelledby="intermission-title">'+
+  '<span class="eyebrow">ROUND INTERMISSION</span>'+
+  '<h2 id="intermission-title">准备进入下一轮</h2>'+
+  '<p class="intermission-copy">上一轮已结算，新的手牌会在开始后才发放。全部玩家确认后立即开始；倒计时结束也会开始。</p>'+
+  '<div class="intermission-clock"><span class="timer" data-real-game-ready-timer role="timer">⏱ '+esc(timeText(s.readyRemainingSeconds||0))+'</span>'+
+  '<small>已确认 '+readyCount+' / '+players.length+'</small></div>'+
+  '<ul class="intermission-list">'+rows+'</ul>'+
+  '<div class="button-row intermission-actions">'+action+'</div>'+
+  '</section></div>';
+}
 function resultPlayers(result){
  return [...result.players].sort((a,b)=>a.seat_index-b.seat_index);
 }
@@ -338,11 +360,10 @@ function previousRoundsMarkup(result){
 }
 function resultMarkup(s){
  const roundPopup=!!s.roundPopup&&s.result?.state==='Playing';
- const enterLabel=s.result?.active_round_number?'进入第 '+s.result.active_round_number+' 轮':'进入下一轮';
  const toolbar='<div class="real-table-toolbar"><span class="connection '+(s.wsConnected?'connected':'disconnected')+'">● '+(s.wsConnected?'已连接':'未连接')+'</span>'+
   button('刷新结果','realGameRefreshResult','small quiet')+
   (s.terminal?button('返回房间','realGameBackToRoom','small quiet'):'')+
-  (s.view&&!s.terminal?button(roundPopup?enterLabel:'返回对局','realGameCloseResult','small quiet'):'')+
+  (s.view&&!s.terminal?button(roundPopup?'返回牌桌':'返回对局','realGameCloseResult','small quiet'):'')+
   button('返回账号','realGameBack','small quiet')+'</div>';
  const header='<div class="game-header"><div><span class="eyebrow">真实对局 · 结算</span><h1>'+
   (s.result?.state==='Completed'?'对局结束':s.result?.state==='Aborted'?'对局已中止':roundPopup?'轮次结算':'对局结果')+'</h1></div>'+toolbar+'</div>';
@@ -357,8 +378,8 @@ function resultMarkup(s){
  let banner;
  if(r.state==='Completed')banner='<section class="result-banner"><div class="banner-copy"><span class="eyebrow">WINNER</span><h2>'+esc(winners.length?winners.join('、'):'服务器未返回赢家')+'</h2><p>对局已完成，以下为服务器返回的最终结算。</p></div></section>';
  else if(r.state==='Aborted')banner='<section class="result-banner"><div class="banner-copy"><span class="eyebrow">ABORTED</span><h2>本局无赢家</h2><p>对局已被房主中止。'+(r.latest_completed_round?'以下为已完成轮次的历史结算。':'')+'</p></div></section>';
- else if(roundPopup)banner='<section class="result-banner round-banner"><div class="banner-copy"><span class="eyebrow">ROUND COMPLETE</span><h2>第 '+esc(r.latest_completed_round?.round_number??'—')+' 轮结束</h2><p>本轮得分已结算，确认后进入第 '+esc(r.active_round_number??'—')+' 轮。</p></div>'+
-  '<button type="button" class="primary" data-action="realGameCloseResult">'+esc(enterLabel)+'</button></section>';
+ else if(roundPopup)banner='<section class="result-banner round-banner"><div class="banner-copy"><span class="eyebrow">ROUND COMPLETE</span><h2>第 '+esc(r.latest_completed_round?.round_number??'—')+' 轮结束</h2><p>本轮得分已结算。返回牌桌确认进入下一轮；全部玩家确认或倒计时结束后，第 '+esc(r.active_round_number??'—')+' 轮开始。</p></div>'+
+  '<button type="button" class="primary" data-action="realGameCloseResult">返回牌桌</button></section>';
  else banner='<section class="result-banner"><div class="banner-copy"><span class="eyebrow">IN PROGRESS</span><h2>对局仍在进行</h2><p>当前第 '+esc(r.active_round_number??'—')+' 轮尚未结束；以下为已完成轮次与当前累计，不代表最终胜负。</p></div></section>';
  const scores=r.latest_completed_round?roundResultMarkup(r,r.latest_completed_round):totalsMarkup(r);
  const error=s.resultError?'<p class="real-table-error" role="alert">'+esc(s.resultError)+'</p>':'';
@@ -382,7 +403,7 @@ export function realGameMarkup(s,ui={}){
    error:'服务器返回的玩家列表不包含当前登录账号。',
    body:'<p class="hint">可以重新同步；如果持续出现，请返回账号核对登录身份。</p>',
    actions:button('重新同步','realGameRefresh','primary')+button('返回账号','realGameBack','quiet')})+'</div>';
- const initial=g.phase==='InitialPeek',settling=g.phase==='Settling',finalTurns=g.phase==='FinalTurns';
+ const initial=g.phase==='InitialPeek',settling=g.phase==='Settling',finalTurns=g.phase==='FinalTurns',intermission=g.phase==='RoundIntermission';
  const active=initial&&s.peekAllowed;
  const confirmed=new Set(initial?[...me.initial_peek_confirmed_positions,...s.acceptedPositions]:[]);
  const count=confirmed.size;
@@ -414,12 +435,12 @@ export function realGameMarkup(s,ui={}){
   '<button type="button" class="menu-item" data-action="realGameResult">查看结果</button>'+
   '<button type="button" class="menu-item" data-action="realGameBack">返回账号</button>'+
   '</div></details>';
- const timer=initial?timeText(s.remainingSeconds):s.turnRemainingSeconds!=null?timeText(s.turnRemainingSeconds):'—';
- return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局'+(g.active_turn?' · 回合 '+esc(g.active_turn.turn_number):'')+'</span><h1>'+(initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
-  statusLine+'<div class="table-zone"><div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
+ const timer=intermission?timeText(s.readyRemainingSeconds):initial?timeText(s.remainingSeconds):s.turnRemainingSeconds!=null?timeText(s.turnRemainingSeconds):'—';
+ return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局'+(g.active_turn?' · 回合 '+esc(g.active_turn.turn_number):'')+'</span><h1>'+(intermission?'轮次间等待':initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
+  statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone"><div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
   '<div class="piles"><div class="pile-slot"><button type="button" class="deck'+(canDraw(s,g,me)?' interactive':'')+'" '+(canDraw(s,g,me)?'data-action="realGameDraw"':'disabled')+' aria-label="抽牌堆，'+(canDraw(s,g,me)?'可抽牌：':'')+esc(g.draw_pile.card_count)+' 张"><span>CABO</span></button><span>抽牌堆 · '+esc(g.draw_pile.card_count)+'</span></div>'+
   '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="弃牌堆顶牌'+(g.discard_pile.top_card_value!=null?'：'+esc(g.discard_pile.top_card_value):'为空')+(canTake(s,g,me)?'，可取牌':'')+'"><span>'+esc(g.discard_pile.top_card_value??'—')+'</span></button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
-  '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>'+
+  '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+
   (ui.showDrawnCard===false?'':drawnCardOverlay(s))+(ui.showReveal===false?'':revealOverlay(s))+
   (ui.showPick===false?'':confirmAbilityOverlay(s))+(ui.showPlacement===false?'':placementOverlay(s))+'</div>';
 }
