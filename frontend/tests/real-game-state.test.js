@@ -68,7 +68,7 @@ const resultPlaying={
 function harness({
  getGame=async()=>view(),getContext=async()=>context(),
  privateValue=9,privateError=null,reveal=null,result=resultCompleted,
- commandResponses={},getResult=async()=>result
+ commandResponses={},getResult=async()=>result,fakeTimers=false
 }={}){
  const logs={game:0,context:0,private:0,reveal:0,result:0,sockets:0,commands:[]};
  const api={
@@ -86,12 +86,31 @@ function harness({
    if(response instanceof Error)throw response;
    return response||accepted;};
  }
+ const sockets=[];
+ const pending=[];
+ let timerId=0;
+ const timers=fakeTimers?{
+  setTimeoutFn:(fn,delay)=>{pending.push({id:++timerId,fn,delay:delay??0});return timerId;},
+  clearTimeoutFn:id=>{const index=pending.findIndex(timer=>timer.id===id);if(index>=0)pending.splice(index,1);},
+  setIntervalFn:()=>0,clearIntervalFn:()=>{}
+ }:{
+  setTimeoutFn:()=>1,clearTimeoutFn:()=>{},setIntervalFn:()=>1,clearIntervalFn:()=>{}
+ };
  const games=createRealGameState({
   api,storage:storage(),getAccountId:()=>me,
-  createSocket:()=>({connect(){logs.sockets++;return true;},close(){}}),
-  setTimeoutFn:()=>1,clearTimeoutFn:()=>{},setIntervalFn:()=>1,clearIntervalFn:()=>{}
+  createSocket:options=>{sockets.push(options);return {connect(){logs.sockets++;return true;},close(){}};},
+  ...timers
  });
- return {games,logs};
+ const settle=async()=>{for(let tick=0;tick<4;tick++)await new Promise(resolve=>setImmediate(resolve));};
+ const fire=async()=>{
+  if(!pending.length)return false;
+  pending.sort((a,b)=>a.delay-b.delay);
+  const next=pending.shift();
+  next.fn();
+  await settle();
+  return true;
+ };
+ return {games,logs,sockets,fire};
 }
 
 test('Enter syncs GameView then DecisionContext without inventing private values',async()=>{
@@ -274,6 +293,7 @@ test('Opening a Playing result preserves the GameView and can return to the tabl
  assert.equal(games.state.showResult,false);
  assert.equal(games.state.view.id,game);
  assert.equal(logs.result,1);
+ assert.equal(logs.commands.length,0,'closing a mid-round result is not a round confirmation');
 });
 
 test('A round transition opens the settlement popup once and closing enters the table',async()=>{
@@ -339,6 +359,10 @@ test('RoundIntermission clears table secrets, opens the round popup once and wai
  assert.equal(games.closeResult(),true);
  assert.equal(games.state.showResult,false);
  assert.equal(games.state.view.phase,'RoundIntermission');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,1,'returning to the table confirms the next round');
+ assert.equal(logs.commands[0][0],'readyForNextRound');
+ assert.equal(games.state.command,null);
  // All-ready (or expiry) start: the next round begins without a second popup.
  current=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:farDeadline,state_revision:6});
  assert.equal(await games.refresh(),true);
@@ -371,7 +395,7 @@ test('readyUp confirms once and is ignored while ready or outside the intermissi
 
 test('A rejected ready keeps waiting and reports the authoritative reason',async()=>{
  let current=intermission();
- const {games,logs}=harness({getGame:async()=>current,
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying,
   commandResponses:{readyForNextRound:{status:'Rejected',replayed:false,
    reason:'INVALID_GAME_STATE',ready_result:null}}});
  await games.enter(game,room);
@@ -380,4 +404,131 @@ test('A rejected ready keeps waiting and reports the authoritative reason',async
  assert.equal(games.state.command,null);
  assert.equal(games.state.error,'游戏状态已变化，请同步权威视图。');
  assert.equal(games.state.view.phase,'RoundIntermission');
+});
+
+test('Closing the settlement after the ready deadline waits for the server transition',async()=>{
+ const past='2000-01-01T00:00:00Z';
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ current=intermission({state_revision:5,ready_deadline_at:past});
+ assert.equal(await games.refresh(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.readyRemainingSeconds,0);
+ assert.equal(games.state.roundPopup,true);
+ assert.equal(games.closeResult(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,0,'an expired intermission leans on the server timeout');
+ assert.equal(games.state.showResult,false);
+});
+
+test('Reopening the settlement while already ready does not confirm twice',async()=>{
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ current=intermission({state_revision:5,players:[
+  {...player(me,'Alice',0,[]),next_round_ready:true},player(bob,'Bob',1,[])
+ ]});
+ await games.refresh();
+ await new Promise(resolve=>setImmediate(resolve));
+ // The round popup still opens, but this player is already ready.
+ assert.equal(games.state.roundPopup,true);
+ assert.equal(games.closeResult(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,0,'an already-ready player is not confirmed again');
+ // Reopening the settlement and returning sends nothing either.
+ assert.equal(await games.openResult(),false);
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.closeResult(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,0,'the server already holds this player\'s ready');
+});
+
+test('Entering an unconfirmed intermission shows the settlement once and closing confirms',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>intermission({state_revision:5}),
+  result:resultPlaying
+ });
+ await games.enter(game,room);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.roundPopup,true,'an unseen settlement is shown on entry');
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.closeResult(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,1);
+ assert.equal(logs.commands[0][0],'readyForNextRound');
+});
+
+test('A failed confirmation keeps its error visible after the follow-up refresh',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>intermission({state_revision:5}),
+  result:resultPlaying,
+  commandResponses:{readyForNextRound:Object.assign(Error('确认失败：代理未转发'),{status:404})}
+ });
+ await games.enter(game,room);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.roundPopup,true);
+ assert.equal(games.closeResult(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.commands.length,1);
+ assert.equal(logs.commands[0][0],'readyForNextRound');
+ assert.equal(games.state.error,'确认失败：代理未转发','the failure survives the follow-up refresh');
+ assert.equal(games.state.view.phase,'RoundIntermission');
+ assert.equal(games.state.showResult,false);
+});
+
+test('Entering an intermission while already ready never shows a popup or command',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>intermission({state_revision:5,players:[
+   {...player(me,'Alice',0,[]),next_round_ready:true},player(bob,'Bob',1,[])
+  ]}),
+  result:resultPlaying
+ });
+ await games.enter(game,room);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(logs.result,0);
+ assert.equal(logs.commands.length,0);
+});
+
+test('A server-started round closes the stale settlement overlay',async()=>{
+ let current=view();
+ const {games,sockets}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ current=intermission({state_revision:5});
+ await games.refresh();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.state.roundPopup,true);
+ // The all-ready or timeout path starts the next round and broadcasts game.changed.
+ current=view({phase:'InitialPeek',active_turn:null,
+  initial_peek_deadline_at:farDeadline,state_revision:6});
+ sockets[0].onChanged(game);
+ for(let tick=0;tick<4;tick++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.view.phase,'InitialPeek');
+ assert.equal(games.state.showResult,false,'a new round must not stay behind the old settlement');
+ assert.equal(games.state.roundPopup,false);
+});
+
+test('An expired intermission polls into the next round and closes the settlement',async()=>{
+ let current=view();
+ const {games,logs,fire}=harness({getGame:async()=>current,result:resultPlaying,fakeTimers:true});
+ await games.enter(game,room);
+ current=intermission({state_revision:5,ready_deadline_at:'2000-01-01T00:00:00Z'});
+ assert.equal(await games.refresh(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.readyRemainingSeconds,0);
+ assert.equal(games.state.showResult,true);
+ // The first poll runs before the server transition lands.
+ assert.equal(await fire(),true);
+ assert.equal(games.state.view.phase,'RoundIntermission');
+ // The timeout worker starts the next round; the next poll applies it.
+ current=view({phase:'InitialPeek',active_turn:null,
+  initial_peek_deadline_at:farDeadline,state_revision:6});
+ assert.equal(await fire(),true);
+ assert.equal(games.state.view.phase,'InitialPeek');
+ assert.equal(games.state.showResult,false,'the stale settlement must not survive the timeout start');
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(logs.game>=3,true,'the deadline poll refreshed authority without a socket event');
 });

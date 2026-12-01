@@ -253,7 +253,8 @@ test('Game proxy forwards only exact GameView/result/private/context/command rou
   'initial-peek','complete-initial-peek','draw-from-drawpile','take-from-discardpile',
   'discard-drawpile-card','single-card-replace','multi-card-replace',
   'complete-replace-placement','discard-drawpile-card-with-ability',
-  'confirm-ability-target','end-ability','undo-ability-discard','call-cabo'
+  'confirm-ability-target','end-ability','undo-ability-discard','call-cabo',
+  'ready-for-next-round'
  ];
  for(const command of commands){
   const path='/games/'+game+'/commands/'+command;

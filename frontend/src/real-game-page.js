@@ -286,26 +286,21 @@ function tableStatus(s,g,me,{initial,settling,active,turnExpired}){
  return '<div class="table-status">'+lines.join('')+'</div>';
 }
 function intermissionMarkup(s,g,me){
- const locked=!!s.command||s.outcomeUnknown;
- const expired=s.readyRemainingSeconds===0;
  const players=[...g.players].sort((a,b)=>a.seat_index-b.seat_index);
  const readyCount=players.filter(p=>p.next_round_ready).length;
- const rows=players.map(p=>'<li class="intermission-player'+(p.next_round_ready?' is-ready':'')+'">'+
-  '<span class="player-bubble" aria-hidden="true">'+esc((p.username[0]||'?').toUpperCase())+'</span>'+
-  '<strong>'+esc(p.username)+'</strong>'+(p.account_id===me.account_id?'<small class="intermission-you">你</small>':'')+
-  '<span class="intermission-ready">'+(p.next_round_ready?'已确认':'等待确认')+'</span></li>').join('');
- const action=me.next_round_ready
-  ?'<p class="intermission-note" role="status">已确认进入下一轮，等待其他玩家或倒计时结束…</p>'
-  :button('进入下一轮','realGameReady','primary',locked||expired);
- return '<div class="table-zone intermission-zone"><section class="paper-card intermission-panel" aria-labelledby="intermission-title">'+
-  '<span class="eyebrow">ROUND INTERMISSION</span>'+
-  '<h2 id="intermission-title">准备进入下一轮</h2>'+
-  '<p class="intermission-copy">上一轮已结算，新的手牌会在开始后才发放。全部玩家确认后立即开始；倒计时结束也会开始。</p>'+
-  '<div class="intermission-clock"><span class="timer" data-real-game-ready-timer role="timer">⏱ '+esc(timeText(s.readyRemainingSeconds||0))+'</span>'+
-  '<small>已确认 '+readyCount+' / '+players.length+'</small></div>'+
-  '<ul class="intermission-list">'+rows+'</ul>'+
-  '<div class="button-row intermission-actions">'+action+'</div>'+
-  '</section></div>';
+ const pending=players.filter(p=>!p.next_round_ready&&p.account_id!==me.account_id).map(p=>p.username);
+ const clock='<div class="intermission-clock"><span class="timer" data-real-game-ready-timer role="timer">⏱ '+
+  esc(timeText(s.readyRemainingSeconds||0))+'</span><small>已返回 '+readyCount+' / '+players.length+'</small></div>';
+ if(me.next_round_ready)
+  return '<div class="table-zone intermission-zone"><div class="intermission-wait" role="status">'+
+   '<p class="intermission-lead">已返回牌桌，等待其他玩家…</p>'+clock+
+   (pending.length?'<p class="intermission-pending">等待：'+esc(pending.join('、'))+'</p>':'')+
+   '<p class="intermission-hint">全部玩家返回后立即开始，倒计时结束也会开始。</p></div></div>';
+ // The only way in unconfirmed is a reload before the settlement loaded or a
+ // failed confirmation; both recover through the settlement, never a new step.
+ return '<div class="table-zone intermission-zone"><div class="intermission-wait" role="status">'+
+  '<p class="intermission-lead">尚未确认返回牌桌</p>'+clock+
+  '<p class="intermission-hint">打开「更多 → 查看结果」，点「返回牌桌」即可确认；全部确认或倒计时结束后自动开始。</p></div></div>';
 }
 function resultPlayers(result){
  return [...result.players].sort((a,b)=>a.seat_index-b.seat_index);
@@ -313,6 +308,10 @@ function resultPlayers(result){
 function resultWinners(result){
  const names=result.winner_account_ids.map(id=>result.players.find(p=>p.account_id===id)?.username).filter(Boolean);
  return names;
+}
+function winnerTag(result,accountId){
+ return result.state==='Completed'&&result.winner_account_ids.includes(accountId)?
+  '<span class="score-tag winner-tag">赢家</span>':'';
 }
 function scoreTags(p,scoreResetUsed){
  const tags=[];
@@ -325,7 +324,7 @@ function scoreTags(p,scoreResetUsed){
 }
 function totalsMarkup(result){
  return '<section class="result-panel"><span class="eyebrow">累计进度</span><h2>玩家总分</h2><ul class="score-list">'+
-  resultPlayers(result).map(p=>'<li class="score-row"><div class="score-line"><strong class="score-name">'+esc(p.username)+'</strong>'+
+  resultPlayers(result).map(p=>'<li class="score-row"><div class="score-line"><strong class="score-name">'+esc(p.username)+'</strong>'+winnerTag(result,p.account_id)+
    '<span class="score-chip">累计 <b>'+esc(p.game_total)+'</b></span>'+
    (p.score_reset_used?'<span class="score-tag">分数重置已使用</span>':'')+'</div></li>').join('')+'</ul></section>';
 }
@@ -336,7 +335,7 @@ function roundResultMarkup(result,latest){
   const cards=[...p.final_hand_cards].sort((a,b)=>a.position-b.position)
    .map(c=>'<span class="result-card-value">'+esc(c.position+1)+': '+esc(c.value)+'</span>').join(' ');
   const tags=scoreTags(p,resetUsed.get(p.account_id));
-  return '<li class="score-row"><div class="score-line"><strong class="score-name">'+esc(p.username)+'</strong>'+
+  return '<li class="score-row"><div class="score-line"><strong class="score-name">'+esc(p.username)+'</strong>'+winnerTag(result,p.account_id)+
    '<span class="score-chip">本轮得分 <b>'+esc(p.round_score)+'</b></span>'+
    '<span class="score-chip">累计 <b>'+esc(p.game_total_after)+'</b></span></div>'+
    '<div class="score-meta"><span class="score-cards">手牌 '+cards+'</span><span>手牌和 '+esc(p.hand_sum)+'</span>'+
@@ -360,7 +359,7 @@ function previousRoundsMarkup(result){
 }
 function resultMarkup(s){
  const roundPopup=!!s.roundPopup&&s.result?.state==='Playing';
- const toolbar='<div class="real-table-toolbar"><span class="connection '+(s.wsConnected?'connected':'disconnected')+'">● '+(s.wsConnected?'已连接':'未连接')+'</span>'+
+ const toolbar='<div class="real-table-toolbar">'+
   button('刷新结果','realGameRefreshResult','small quiet')+
   (s.terminal?button('返回房间','realGameBackToRoom','small quiet'):'')+
   (s.view&&!s.terminal?button(roundPopup?'返回牌桌':'返回对局','realGameCloseResult','small quiet'):'')+

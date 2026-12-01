@@ -327,6 +327,7 @@
 .score-cards{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px}
 .score-tags{display:inline-flex;flex-wrap:wrap;gap:6px}
 .score-tag{padding:2px 8px;border:1px solid rgba(138,99,46,.35);border-radius:999px;background:#f3e4c6;color:#7a531a;font:700 11px/1.6 system-ui,sans-serif}
+.score-tag.winner-tag{background:linear-gradient(#edcf92,#d6a959);border-color:#ad823b;color:#2b3325;letter-spacing:.04em}
 .result-history{padding:0;overflow:hidden}
 .result-history>summary{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;padding:14px clamp(14px,2.5vw,26px);cursor:pointer;list-style:none;color:var(--cabo-ink-deep)}
 .result-history>summary::-webkit-details-marker{display:none}
@@ -1264,19 +1265,13 @@ input::placeholder{color:#7d867b}
  .real-table .table-zone{min-height:618px}
 }
 
-/* Round intermission: server-authoritative waiting room between rounds. */
+/* Round intermission: a quiet waiting state between rounds, not another dialog. */
 .intermission-zone{display:grid;place-items:center;border-radius:32px}
-.intermission-panel{width:min(560px,100%);text-align:center}
-.intermission-copy{font:14px/1.7 system-ui,sans-serif;margin:0 0 18px}
-.intermission-clock{display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:18px}
-.intermission-clock .timer{background:rgba(20,80,93,.08);border-color:rgba(180,157,99,.6);color:#14505D;font-size:16px}
-.intermission-clock small{font:12px system-ui,sans-serif;color:#6D7B76}
-.intermission-list{list-style:none;margin:0 0 20px;padding:0;display:grid;gap:8px;text-align:left}
-.intermission-player{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid rgba(138,99,46,.24);border-radius:12px;background:rgba(255,249,237,.6)}
-.intermission-player .player-bubble{width:32px;height:32px;font-size:14px;border-width:2px}
-.intermission-player small{color:#6D7B76}
-.intermission-ready{margin-left:auto;font:700 11px system-ui,sans-serif;color:#8a8172}
-.intermission-player.is-ready{border-color:#91b79a;background:#eef5ea}
-.intermission-player.is-ready .intermission-ready{color:#2E8B57}
-.intermission-actions{justify-content:center}
-.intermission-note{margin:0;font:13px system-ui,sans-serif;color:#6D7B76}
+.intermission-wait{display:grid;justify-items:center;gap:12px;width:min(420px,100%);padding:40px 28px;text-align:center;
+ border:1px dashed rgba(232,203,136,.32);border-radius:28px;background:rgba(255,248,232,.035)}
+.intermission-lead{margin:0;font-weight:600;font-size:19px;line-height:1.5;color:var(--cabo-cream)}
+.intermission-clock{display:flex;align-items:center;gap:12px}
+.intermission-clock .timer{background:rgba(255,248,232,.1);border-color:var(--cabo-line-strong);color:var(--cabo-cream);font-size:16px}
+.intermission-clock small{font:12px system-ui,sans-serif;color:var(--cabo-cream-muted)}
+.intermission-pending{margin:0;font:13px system-ui,sans-serif;color:var(--cabo-cream-muted)}
+.intermission-hint{margin:0;font:12px system-ui,sans-serif;color:#9bb3a5}

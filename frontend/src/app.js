@@ -834,7 +834,6 @@ root.addEventListener('click',e=>{
    return;
   }
   if(a==='realGameConfirmAbility'){void realGames.confirmAbility();return;}
-  if(a==='realGameReady'){void realGames.readyUp();return;}
   if(a==='realGameViewReveal'){revealOpen=true;render();return;}
   if(a==='realGameEndAbility'){void realGames.endAbility();return;}
   if(a==='realGameUndoAbility'){void realGames.undoAbility();return;}

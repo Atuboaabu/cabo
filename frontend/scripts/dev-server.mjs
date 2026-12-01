@@ -43,7 +43,7 @@ const roomRoutes = [
   ['GET', new RegExp('^/games/'+UUID_PART+'/current-action-private-view$','i')],
   ['GET', new RegExp('^/games/'+UUID_PART+'/decision-context$','i')],
   ['GET', new RegExp('^/games/'+UUID_PART+'/ability-reveal$','i')],
-  ['POST', new RegExp('^/games/'+UUID_PART+'/commands/(initial-peek|complete-initial-peek|draw-from-drawpile|take-from-discardpile|discard-drawpile-card|single-card-replace|multi-card-replace|complete-replace-placement|discard-drawpile-card-with-ability|confirm-ability-target|end-ability|undo-ability-discard|call-cabo)$','i')]
+  ['POST', new RegExp('^/games/'+UUID_PART+'/commands/(initial-peek|complete-initial-peek|draw-from-drawpile|take-from-discardpile|discard-drawpile-card|single-card-replace|multi-card-replace|complete-replace-placement|discard-drawpile-card-with-ability|confirm-ability-target|end-ability|undo-ability-discard|call-cabo|ready-for-next-round)$','i')]
 ];
 export function allowedProxyMethod(path) {
   return routes.get(path)||roomRoutes.find(([,rule])=>rule.test(path))?.[0]||null;

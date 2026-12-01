@@ -465,9 +465,21 @@ function applyTurnView(v){
    state.view=v;state.error='';state.loading=false;state.resultError='';
    resultRecheck=false;
    if(state.terminal){state.terminal=false;state.result=null;state.showResult=false;state.roundPopup=false;}
+   // A settlement overlay belongs to the phase that showed it. Once authority
+   // moves past the intermission (or the entry peek), a stale overlay must not
+   // keep covering the new round.
+   const leftSettlement=(previousPhase==='RoundIntermission'&&v.phase!=='RoundIntermission')||
+    (previousPhase==='InitialPeek'&&v.phase!=='InitialPeek');
+   if(leftSettlement&&!state.terminal&&state.showResult){
+    state.showResult=false;state.roundPopup=false;
+   }
    if(v.phase==='RoundIntermission'){
     applyIntermissionView(v);
-    const roundEnded=previousPhase==='PlayerTurn'||previousPhase==='FinalTurns'||previousPhase==='Settling';
+    const me=v.players.find(p=>p.account_id===getAccountId());
+    // Entering an intermission unconfirmed means this client has not shown the
+    // settlement yet; closing that popup is the round confirmation.
+    const roundEnded=previousPhase==='PlayerTurn'||previousPhase==='FinalTurns'||previousPhase==='Settling'||
+     (previousPhase===undefined&&!!me&&!me.next_round_ready);
     if(roundEnded)void loadResult({roundPopup:true});
     emit();return true;
    }
@@ -788,10 +800,13 @@ function applyTurnView(v){
     emit();return false;
    }
    state.command=null;state.outcomeUnknown=false;clearTurnSecrets();
-   state.error=e.message||('命令“'+commandLabel(command.action)+'”失败。');
+   const failure=e.message||('命令“'+commandLabel(command.action)+'”失败。');
+   state.error=failure;
    emit();
    if(e.status===401)onUnauthorized();
    await refresh();
+   // refresh clears transient errors; keep the failure visible until the next action.
+   if(token===generation&&!state.error){state.error=failure;emit();}
    return false;
   }
  }
@@ -818,7 +833,12 @@ function applyTurnView(v){
  }
  function closeResult(){
   if(state.terminal||!state.view)return false;
-  state.showResult=false;state.roundPopup=false;state.resultLoading=false;resultRequest++;emit();return true;
+  // Returning to the table doubles as the round confirmation, so the last
+  // player to close the settlement starts the next round immediately.
+  const confirmNext=state.view.phase==='RoundIntermission'&&state.readyRemainingSeconds!==0;
+  state.showResult=false;state.roundPopup=false;state.resultLoading=false;resultRequest++;emit();
+  if(confirmNext)void readyUp();
+  return true;
  }
  function refreshResult(){return loadResult({});}
  return {state,enter,restore,refresh,loadPrivate,peek:position=>runCommand('peek',position),
