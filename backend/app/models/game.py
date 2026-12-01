@@ -162,6 +162,13 @@ class GamePlayer(Base):
         server_default=text("false")
     )
 
+    next_round_ready: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
+
 class GameRound(Base):
     __tablename__ = "game_rounds"
     __table_args__ = (
@@ -175,15 +182,21 @@ class GameRound(Base):
             name="uq_game_rounds_game_session_id_round_number"
         ),
         CheckConstraint(
-            "state IN ('InitialReveal', 'Playing', 'FinalTurns', "
-            "'Settling', 'Completed', 'Aborted')",
+            "state IN ('RoundIntermission', 'InitialReveal', 'Playing', "
+            "'FinalTurns', 'Settling', 'Completed', 'Aborted')",
             name="ck_game_rounds_state_inrange"
         ),
         CheckConstraint(
-            "(state IN ('InitialReveal', 'Playing', 'FinalTurns', 'Settling') "
+            "(state IN ('RoundIntermission', 'InitialReveal', 'Playing', "
+            "'FinalTurns', 'Settling') "
             "AND ended_at IS NULL) OR "
             "(state IN ('Completed', 'Aborted') AND ended_at IS NOT NULL)",
             name="ck_game_rounds_state_valid"
+        ),
+        CheckConstraint(
+            "(state = 'RoundIntermission' AND ready_deadline_at IS NOT NULL) "
+            "OR (state <> 'RoundIntermission' AND ready_deadline_at IS NULL)",
+            name="ck_game_rounds_ready_deadline_valid"
         ),
         CheckConstraint(
             "ended_at IS NULL OR ended_at >= started_at",
@@ -203,7 +216,8 @@ class GameRound(Base):
             "game_session_id",
             unique=True,
             postgresql_where=text(
-                "state IN ('InitialReveal', 'Playing', 'FinalTurns', 'Settling')"
+                "state IN ('RoundIntermission', 'InitialReveal', 'Playing', "
+                "'FinalTurns', 'Settling')"
             )
         )
     )
@@ -239,6 +253,11 @@ class GameRound(Base):
     )
 
     initial_peek_deadline_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    ready_deadline_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True
     )

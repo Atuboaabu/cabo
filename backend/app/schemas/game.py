@@ -21,6 +21,12 @@ class InitialPeekCompleteResult(BaseModel):
 class InitialPeekTimeoutResult(BaseModel):
     status: Literal["Transitioned", "NotDue", "NotApplicable"]
 
+class ReadyForNextRoundResult(BaseModel):
+    all_players_ready: bool
+
+class RoundIntermissionTimeoutResult(BaseModel):
+    status: Literal["Transitioned", "NotDue", "NotApplicable"]
+
 class FaceDownCardView(BaseModel):
     position: int = Field(ge=0)
     face_up: Literal[False] = False
@@ -41,6 +47,7 @@ class GamePlayerView(BaseModel):
     initial_peek_confirmed_positions: list[
         Annotated[int, Field(ge=0, le=3)]
     ] = Field(max_length=2)
+    next_round_ready: bool
 
 class DrawPileView(BaseModel):
     card_count: int = Field(ge=0)
@@ -91,6 +98,7 @@ class GameView(BaseModel):
         default_factory=list
     )
     initial_peek_deadline_at: datetime | None
+    ready_deadline_at: datetime | None = None
     server_time: datetime
     schema_version: int = Field(ge=1)
     state_revision: int = Field(ge=0)

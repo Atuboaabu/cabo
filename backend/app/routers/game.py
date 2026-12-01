@@ -4,7 +4,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          GameView, InitialPeekPrivateView, InitialPeekCompleteCommandOutcome,
-                         InitialPeekCompleteCommandRequest, DrawPilePrivateViewCommandOutCome,
+                         InitialPeekCompleteCommandRequest,
+                         ReadyForNextRoundCommandOutcome,
+                         ReadyForNextRoundCommandRequest,
+                         DrawPilePrivateViewCommandOutCome,
                          DrawPilePrivateViewCommandRequest, DrawPilePrivateView,
                          TakeFromDiscardPileCommandRequest, TakeFromDiscardPileCommandOutcome,
                          CallCaboCommandRequest, CallCaboCommandOutcome,
@@ -179,6 +182,33 @@ async def complete_initial_peek_command(
         body.request_id
     )
     
+    if outcome.status == "Accepted" and not outcome.replayed:
+        await notification_game_changed(game_session_id)
+
+    return outcome
+
+@router.post(
+    "/{game_session_id}/commands/ready-for-next-round",
+    status_code=status.HTTP_200_OK,
+    response_model=ReadyForNextRoundCommandOutcome,
+    dependencies=[OriginCheckDep]
+)
+async def ready_for_next_round_command(
+    request: Request,
+    game_session_id: UUID,
+    body: ReadyForNextRoundCommandRequest
+):
+    token = request.cookies.get("session_token")
+    if not token:
+        raise exceptions.InvalidCookieException()
+
+    outcome = await run_in_threadpool(
+        game_command.execute_ready_for_next_round_command,
+        token,
+        game_session_id,
+        body.request_id
+    )
+
     if outcome.status == "Accepted" and not outcome.replayed:
         await notification_game_changed(game_session_id)
 

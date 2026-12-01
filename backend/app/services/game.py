@@ -12,6 +12,8 @@ from app.models import (UserAccount, Room, RoomMember,
 from app.exc import exceptions
 from app.schemas import (GameStartResponse, InitialPeekResult,
                          InitialPeekCompleteResult, InitialPeekTimeoutResult,
+                         ReadyForNextRoundResult,
+                         RoundIntermissionTimeoutResult,
                          GamePlayerView, GameView, FaceDownCardView, FaceUpCardView,
                          CardView, DrawPileView, DiscardPileView, DrawPilePrivateView, 
                          ActiveTurnView, InitialPeekCardView,
@@ -27,13 +29,14 @@ from app.schemas import (GameStartResponse, InitialPeekResult,
                          RoundResultSummaryView, GamePlayerProgressView,
                          GameResultView)
 from app.database import engine
-from app.services import auth, game_context
+from app.services import auth, game_context, game_settlement
 from app.services.game_turn import advance_turn_after_completion
 from app.game_logic import (build_cabo_deck, shuffle_deck, deal_initial_cards,
                             INITIAL_PEEK_DURATION_SECONDS, TURN_DURATION_SECONDS,
                             PEEK_SPY_DURATION_SECONDS)
 
 ROUND_STATE_TO_LEGACY_PHASE = {
+    "RoundIntermission": "RoundIntermission",
     "InitialReveal": "InitialPeek",
     "Playing": "PlayerTurn",
     "FinalTurns": "FinalTurns",
@@ -41,6 +44,12 @@ ROUND_STATE_TO_LEGACY_PHASE = {
 }
 
 GAMEPLAY_ROUND_STATES = ("Playing", "FinalTurns")
+
+def _ensure_gameplay_round(game_round: GameRound)->None:
+    if game_round.state == "RoundIntermission":
+        raise exceptions.RoundIntermissionException()
+    if game_round.state not in GAMEPLAY_ROUND_STATES:
+        raise exceptions.InvalidGameStateException()
 
 ABILITY_BY_CARD_VALUE = {
     7: "Peek",
@@ -464,6 +473,55 @@ def complete_initial_peek(
         session.rollback()
         raise
 
+def apply_ready_for_next_round(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID
+)->ReadyForNextRoundResult:
+    game_session, game_player, game_round = (
+        game_context.get_locked_game_round_context(
+            session,
+            user_account,
+            game_session_id
+        )
+    )
+
+    if not (game_session.state == "Playing" 
+        and game_round.state == "RoundIntermission"
+    ):
+        raise exceptions.InvalidGameStateException()
+
+    if (game_round.ready_deadline_at is None
+        or game_player.next_round_ready
+    ):
+        raise exceptions.InvalidGameStateException()
+
+    game_player.next_round_ready = True
+    session.flush()
+
+    has_unready_player = session.execute(
+        select(
+            exists().where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.next_round_ready == False
+            )
+        )
+    ).scalar_one()
+
+    if not has_unready_player:
+        game_settlement.start_round_from_intermission(
+            session,
+            game_session,
+            game_round,
+            datetime.now(timezone.utc)
+        )
+
+    game_session.state_revision += 1
+    session.flush()
+    return ReadyForNextRoundResult(
+        all_players_ready=not has_unready_player
+    )
+
 def get_game_result(
     session: Session,
     user_account: UserAccount,
@@ -752,6 +810,53 @@ def expire_initial_peek(
         session.rollback()
         raise
 
+def expire_round_intermission(
+    session: Session,
+    game_session_id: UUID
+)->RoundIntermissionTimeoutResult:
+    try:
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+        game_round = (
+            game_context.get_active_round(session, game_session_id)
+            if game_session is not None
+            else None
+        )
+
+        now = datetime.now(timezone.utc)
+
+        if (game_session is None
+            or game_session.ended_at is not None
+            or game_session.state != "Playing"
+            or game_round is None
+            or game_round.state != "RoundIntermission"
+        ):
+            result = RoundIntermissionTimeoutResult(
+                status="NotApplicable"
+            )
+        elif game_round.ready_deadline_at is None:
+            raise exceptions.InvalidGameStateException()
+        elif game_round.ready_deadline_at > now:
+            result = RoundIntermissionTimeoutResult(status="NotDue")
+        else:
+            game_settlement.start_round_from_intermission(
+                session,
+                game_session,
+                game_round,
+                now
+            )
+
+            game_session.state_revision += 1
+            result = RoundIntermissionTimeoutResult(status="Transitioned")
+
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+
 def get_game_view(
     session: Session,
     user_account: UserAccount,
@@ -839,6 +944,7 @@ def get_game_view(
                     seat_index=game_player.seat_index,
                     hand_cards=hand_cards,
                     initial_peek_completed=game_player.initial_peek_completed,
+                    next_round_ready=game_player.next_round_ready,
                     initial_peek_confirmed_positions=[
                         game_card.position
                         for game_card, player_id in players_hand_cards
@@ -935,6 +1041,12 @@ def get_game_view(
             
             if game_round.initial_peek_deadline_at is None:
                 raise exceptions.InvalidGameStateException()
+        elif game_round.state == "RoundIntermission":
+            if game_turn is not None:
+                raise exceptions.InvalidGameStateException()
+
+            if game_round.ready_deadline_at is None:
+                raise exceptions.InvalidGameStateException()
         elif game_round.state in GAMEPLAY_ROUND_STATES:
             if game_turn is None:
                 raise exceptions.InvalidGameStateException()
@@ -1011,8 +1123,13 @@ def get_game_view(
                 if game_round.state == "InitialReveal"
                 else None
             ),
+            ready_deadline_at=(
+                game_round.ready_deadline_at
+                if game_round.state == "RoundIntermission"
+                else None
+            ),
             server_time=datetime.now(timezone.utc),
-            schema_version=1,
+            schema_version=2,
             state_revision=game_session.state_revision
         )
 
@@ -1705,9 +1822,9 @@ def apply_multi_card_replace(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -1841,9 +1958,9 @@ def apply_complete_replace_placement(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -1974,9 +2091,9 @@ def apply_draw_from_drawpile(
         )
     )
 
-    if (game_session.state != "Playing" or 
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = session.execute(
         select(GameTurn).where(
@@ -2050,9 +2167,9 @@ def get_current_action_private_view(
             )
         )
 
-        if (game_session.state != "Playing" or 
-            game_round.state not in GAMEPLAY_ROUND_STATES):
+        if game_session.state != "Playing":
             raise exceptions.InvalidGameStateException()
+        _ensure_gameplay_round(game_round)
 
         game_turn = session.execute(
             select(GameTurn).where(
@@ -2106,9 +2223,9 @@ def apply_take_from_discardpile(
         )
     )
 
-    if (game_session.state != "Playing" or 
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = session.execute(
         select(GameTurn).where(
@@ -2164,9 +2281,9 @@ def apply_single_card_replace(
         )
     )
 
-    if (game_session.state != "Playing" or 
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = session.execute(
         select(GameTurn).where(
@@ -2242,6 +2359,9 @@ def apply_call_cabo(
     if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
 
+    if game_round.state == "RoundIntermission":
+        raise exceptions.RoundIntermissionException()
+
     if (game_round.state == "FinalTurns" or
         game_round.cabo_caller_game_player_id is not None):
         raise exceptions.CaboAlreadyCalledException()
@@ -2286,9 +2406,9 @@ def apply_discard_draw_pile_card(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -2346,9 +2466,9 @@ def apply_discard_draw_pile_card_with_ability(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -2444,9 +2564,9 @@ def apply_confirm_ability_target(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -2597,9 +2717,9 @@ def apply_end_ability(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -2652,9 +2772,9 @@ def apply_undo_ability_discard(
         )
     )
 
-    if (game_session.state != "Playing" or
-        game_round.state not in GAMEPLAY_ROUND_STATES):
+    if game_session.state != "Playing":
         raise exceptions.InvalidGameStateException()
+    _ensure_gameplay_round(game_round)
 
     game_turn = _get_active_game_turn(
         session,
@@ -2754,9 +2874,9 @@ def get_ability_reveal(
             )
         )
 
-        if (game_session.state != "Playing" or
-            game_round.state not in GAMEPLAY_ROUND_STATES):
+        if game_session.state != "Playing":
             raise exceptions.InvalidGameStateException()
+        _ensure_gameplay_round(game_round)
 
         game_turn = _get_active_game_turn(
             session,
@@ -2839,9 +2959,9 @@ def get_decision_context(
             )
         )
 
-        if (game_session.state != "Playing" or
-            game_round.state not in GAMEPLAY_ROUND_STATES):
+        if game_session.state != "Playing":
             raise exceptions.InvalidGameStateException()
+        _ensure_gameplay_round(game_round)
 
         game_turn = _get_active_game_turn(
             session,

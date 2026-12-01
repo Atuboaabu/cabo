@@ -9,14 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.game_logic import (build_cabo_deck, shuffle_deck,
                             deal_initial_cards,
-                            INITIAL_PEEK_DURATION_SECONDS)
+                            INITIAL_PEEK_DURATION_SECONDS,
+                            ROUND_INTERMISSION_DURATION_SECONDS)
 from app.models import (GameCard, GamePlayer, GameRound, GameRoundResult,
                         GameSession, GameTurn, Room, RoomMember)
 
 
 @dataclass(frozen=True)
 class RoundSettlementResult:
-    status: Literal["NextRoundStarted", "GameCompleted"]
+    status: Literal["RoundIntermissionCreated", "GameCompleted"]
     next_round: GameRound | None
     winner_game_player_ids: list[UUID]
 
@@ -71,7 +72,7 @@ def _next_round_starting_player(
     raise RuntimeError("No next round starting GamePlayer found")
 
 
-def _start_next_round(
+def _create_next_round_intermission(
     session: Session,
     game_session: GameSession,
     completed_round: GameRound,
@@ -86,22 +87,60 @@ def _start_next_round(
     )
 
     for player in players:
-        player.initial_peek_completed = False
-        player.initial_peek_1st_card_id = None
-        player.initial_peek_2nd_card_id = None
+        player.next_round_ready = False
 
     next_round = GameRound(
         game_session_id=game_session.id,
         round_number=completed_round.round_number + 1,
-        state="InitialReveal",
+        state="RoundIntermission",
         starting_game_player_id=starting_player.id,
-        initial_peek_deadline_at=(
-            settled_at + timedelta(seconds=INITIAL_PEEK_DURATION_SECONDS)
+        initial_peek_deadline_at=None,
+        ready_deadline_at=(
+            settled_at +
+            timedelta(seconds=ROUND_INTERMISSION_DURATION_SECONDS)
         ),
         started_at=settled_at,
         ended_at=None,
     )
     session.add(next_round)
+    session.flush()
+    return next_round
+
+
+def start_round_from_intermission(
+    session: Session,
+    game_session: GameSession,
+    game_round: GameRound,
+    started_at: datetime,
+)->GameRound:
+    if (game_session.state != "Playing"
+        or game_round.game_session_id != game_session.id
+        or game_round.state != "RoundIntermission"
+        or game_round.ready_deadline_at is None
+    ):
+        raise RuntimeError("Round is not awaiting to be started")
+
+    players = session.execute(
+        select(GamePlayer).where(
+            GamePlayer.game_session_id == game_session.id,
+        ).order_by(
+            GamePlayer.seat_index
+        )
+    ).scalars().all()
+    if not 2 <= len(players) <= 4:
+        raise RuntimeError("A Round requires between two and four players")
+
+    for player in players:
+        player.initial_peek_completed = False
+        player.initial_peek_1st_card_id = None
+        player.initial_peek_2nd_card_id = None
+
+    game_round.state = "InitialReveal"
+    game_round.started_at = started_at
+    game_round.initial_peek_deadline_at = (
+        started_at + timedelta(seconds=INITIAL_PEEK_DURATION_SECONDS)
+    )
+    game_round.ready_deadline_at = None
     session.flush()
 
     shuffled_card_values = shuffle_deck(build_cabo_deck())
@@ -114,7 +153,7 @@ def _start_next_round(
     session.add_all([
         GameCard(
             game_session_id=game_session.id,
-            game_round_id=next_round.id,
+            game_round_id=game_round.id,
             value=card_value,
             location="Hand",
             owner_game_player_id=players_by_seat[seat_index].id,
@@ -126,7 +165,7 @@ def _start_next_round(
     ])
     session.add(GameCard(
         game_session_id=game_session.id,
-        game_round_id=next_round.id,
+        game_round_id=game_round.id,
         value=deal_result.first_discard,
         location="DiscardPile",
         owner_game_player_id=None,
@@ -136,7 +175,7 @@ def _start_next_round(
     session.add_all([
         GameCard(
             game_session_id=game_session.id,
-            game_round_id=next_round.id,
+            game_round_id=game_round.id,
             value=card_value,
             location="DrawPile",
             owner_game_player_id=None,
@@ -148,7 +187,7 @@ def _start_next_round(
         )
     ])
     session.flush()
-    return next_round
+    return game_round
 
 
 def _return_room_to_lobby(
@@ -385,7 +424,7 @@ def settle_round(
             winner_game_player_ids=winner_ids,
         )
 
-    next_round = _start_next_round(
+    next_round = _create_next_round_intermission(
         session,
         game_session,
         game_round,
@@ -394,7 +433,7 @@ def settle_round(
         settled_at,
     )
     return RoundSettlementResult(
-        status="NextRoundStarted",
+        status="RoundIntermissionCreated",
         next_round=next_round,
         winner_game_player_ids=[],
     )

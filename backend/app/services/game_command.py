@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from app.models import GameCommandRequest, UserAccount, GamePlayer
 from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          InitialPeekCommandOutcome, InitialPeekCompleteCommandOutcome,
+                         ReadyForNextRoundCommandOutcome,
                          DrawPilePrivateViewCommandOutCome, TakeFromDiscardPileCommandOutcome,
                          CallCaboCommandOutcome,
                          SingleCardReplaceCommandOutcome, SingleCardReplaceCommandPayload,
@@ -38,6 +39,7 @@ def normalize_command_payload(
         ).model_dump()
     elif command_type in (
         "CompleteInitialPeek",
+        "ReadyForNextRound",
         "DrawFromDrawPile",
         "TakeFromDiscardPile",
         "DiscardDrawPileCard",
@@ -187,6 +189,7 @@ BUSINESS_REJECTIONS = {
     exceptions.AbilityUndoDiscardChangedException: "ABILITY_UNDO_DISCARD_CHANGED",
     exceptions.CaboAlreadyCalledException: "CABO_ALREADY_CALLED",
     exceptions.CaboNotAllowedException: "CABO_NOT_ALLOWED",
+    exceptions.RoundIntermissionException: "ROUND_INTERMISSION",
 }
 
 def initial_peek_command(
@@ -439,7 +442,124 @@ def execute_complete_initial_peek_command(
             game_session_id,
             request_id
         )
-    
+
+def ready_for_next_round_command(
+    session: Session,
+    user_account: UserAccount,
+    game_session_id: UUID,
+    request_id: UUID,
+)->ReadyForNextRoundCommandOutcome:
+    try:
+        payload = normalize_command_payload(
+            "ReadyForNextRound",
+            {}
+        )
+        game_session = game_context.get_locked_game_session(
+            session,
+            game_session_id
+        )
+
+        game_player = session.execute(
+            select(GamePlayer).where(
+                GamePlayer.game_session_id == game_session_id,
+                GamePlayer.account_id == user_account.id
+            )
+        ).scalar_one_or_none()
+
+        if game_session is None or game_player is None:
+            raise exceptions.GameNotAccessibleException()
+
+        lookup = create_pending_command_request(
+            session,
+            game_session_id,
+            user_account.id,
+            request_id,
+            "ReadyForNextRound",
+            payload
+        )
+
+        request = lookup.request
+
+        if not lookup.created:
+            if not is_same_command_request(
+                request,
+                "ReadyForNextRound",
+                payload
+            ):
+                outcome = ReadyForNextRoundCommandOutcome(
+                    status="IdentityConflict",
+                    replayed=True
+                )
+            elif request.status == "Pending":
+                outcome = ReadyForNextRoundCommandOutcome(
+                    status="NotYetDetermined",
+                    replayed=True
+                )
+            else:
+                outcome = ReadyForNextRoundCommandOutcome(
+                    status=request.status,
+                    replayed=True,
+                    reason=(
+                        request.result_payload or {}
+                    ).get("reason")
+                )
+
+            session.commit()
+            return outcome
+        try:
+            ready_result = game.apply_ready_for_next_round(
+                session,
+                user_account,
+                game_session_id
+            )
+        except tuple(BUSINESS_REJECTIONS) as exc:
+            reason = BUSINESS_REJECTIONS[type(exc)]
+            request.status = "Rejected"
+            request.decided_at = datetime.now(timezone.utc)
+            request.result_payload = {"reason": reason}
+
+            session.commit()
+            return ReadyForNextRoundCommandOutcome(
+                status="Rejected",
+                replayed=False,
+                reason=reason
+            )
+
+        request.status = "Accepted"
+        request.decided_at = datetime.now(timezone.utc)
+        request.result_payload = {
+            "all_players_ready": ready_result.all_players_ready,
+        }
+        session.commit()
+
+        return ReadyForNextRoundCommandOutcome(
+            status="Accepted",
+            replayed=False,
+            ready_result=ready_result
+        )
+
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_ready_for_next_round_command(
+    token: str,
+    game_session_id: UUID,
+    request_id: UUID,
+)->ReadyForNextRoundCommandOutcome:
+    with Session(engine) as session:
+        user = auth.get_authenticated_account(
+            session,
+            token
+        )
+
+        return ready_for_next_round_command(
+            session,
+            user,
+            game_session_id,
+            request_id
+        )
+
 def draw_from_drawpile_command(
     session: Session,
     user_account: UserAccount,

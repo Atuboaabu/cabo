@@ -16,7 +16,7 @@ class TurnAdvanceResult:
     status: Literal[
         "NextTurnCreated",
         "FinalTurnCreated",
-        "NextRoundStarted",
+        "RoundIntermissionCreated",
         "GameCompleted",
     ]
     next_turn: GameTurn | None
@@ -155,7 +155,7 @@ def _settle_round(
         )
 
     return TurnAdvanceResult(
-        status="NextRoundStarted",
+        status="RoundIntermissionCreated",
         next_turn=None,
         next_round=settlement.next_round,
     )

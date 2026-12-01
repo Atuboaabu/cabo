@@ -5,7 +5,8 @@ from uuid import UUID
 from app.models import GameSession, GamePlayer, GameRound, UserAccount
 from app.exc import exceptions
 
-ACTIVE_ROUND_STATES = ("InitialReveal", "Playing", "FinalTurns", "Settling")
+ACTIVE_ROUND_STATES = ("RoundIntermission", "InitialReveal", "Playing",
+                       "FinalTurns", "Settling")
 
 def get_locked_game_session(
     session: Session,

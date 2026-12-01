@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.exc import exceptions
@@ -21,7 +21,8 @@ from test_game_turn_orchestrator import (_add_room_members,
                                          engine, game_fixture,
                                          get_decision_context,
                                          get_current_action_private_view,
-                                         hand_cards_by_position)
+                                         hand_cards_by_position,
+                                         start_next_round)
 
 
 def _seat_account_id(fixture, seat: int) -> uuid.UUID:
@@ -58,7 +59,8 @@ def _active_round(session: Session, game_session_id: uuid.UUID) -> GameRound:
         select(GameRound).where(
             GameRound.game_session_id == game_session_id,
             GameRound.state.in_(
-                ("InitialReveal", "Playing", "FinalTurns", "Settling")
+                ("RoundIntermission", "InitialReveal", "Playing",
+                 "FinalTurns", "Settling")
             ),
         )
     ).scalar_one()
@@ -542,7 +544,32 @@ def test_next_round_result_scope_keeps_new_cards_hidden():
             )
             assert active_round.id != fixture.game_round_id
             assert active_round.round_number == 2
-            assert active_round.state == "InitialReveal"
+            assert active_round.state == "RoundIntermission"
+            assert active_round.ready_deadline_at is not None
+
+            new_round_card_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == active_round.id,
+                )
+            ).scalar_one()
+            assert new_round_card_count == 0
+
+        intermission_view = _view(fixture, 0)
+        assert intermission_view.phase == "RoundIntermission"
+        assert intermission_view.ready_deadline_at is not None
+        assert intermission_view.active_turn is None
+        _assert_no_serialized_values(intermission_view.model_dump_json())
+        assert all(
+            player.hand_cards == []
+            for player in intermission_view.players
+        )
+        assert all(
+            player.next_round_ready is False
+            for player in intermission_view.players
+        )
+
+        assert start_next_round(fixture).status == "Transitioned"
 
         view = _view(fixture, 0)
         assert view.phase == "InitialPeek"

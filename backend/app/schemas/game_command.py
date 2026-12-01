@@ -3,7 +3,8 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from app.schemas.game import (InitialPeekResult, InitialPeekCompleteResult,
-                              DrawPilePrivateView, TakeFromDiscardPileResult)
+                              DrawPilePrivateView, TakeFromDiscardPileResult,
+                              ReadyForNextRoundResult)
 
 class InitialPeekCommandPayload(BaseModel):
     model_config = ConfigDict(
@@ -41,6 +42,20 @@ class InitialPeekCompleteCommandOutcome(BaseModel):
     complete_result: InitialPeekCompleteResult | None = None
 
 class InitialPeekCompleteCommandRequest(BaseModel):
+    request_id: UUID
+
+class ReadyForNextRoundCommandOutcome(BaseModel):
+    status: Literal[
+        "Accepted",
+        "Rejected",
+        "NotYetDetermined",
+        "IdentityConflict"
+    ]
+    replayed: bool
+    reason: str | None = None
+    ready_result: ReadyForNextRoundResult | None = None
+
+class ReadyForNextRoundCommandRequest(BaseModel):
     request_id: UUID
 
 class DrawPilePrivateViewCommandOutCome(BaseModel):

@@ -291,13 +291,15 @@ def _abort_active_game(
         select(GameRound).where(
             GameRound.game_session_id == game_session.id,
             GameRound.state.in_(
-                ("InitialReveal", "Playing", "FinalTurns", "Settling")
+                ("RoundIntermission", "InitialReveal", "Playing",
+                 "FinalTurns", "Settling")
             ),
         ).with_for_update()
     ).scalars().all()
     for game_round in active_rounds:
         game_round.state = "Aborted"
         game_round.ended_at = now
+        game_round.ready_deadline_at = None
 
     game_session.state = "Aborted"
     game_session.ended_at = now

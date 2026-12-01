@@ -11,7 +11,8 @@ from app.models import (GameRound, GameSession, GameTurn,
                         GameTurnAbility)
 from app.database import engine
 from app.services.game import (GAMEPLAY_ROUND_STATES, expire_game_turn,
-                               expire_initial_peek)
+                               expire_initial_peek,
+                               expire_round_intermission)
 from app.logging_config import configure_logging
 from app.config import settings
 
@@ -43,6 +44,35 @@ def find_expired_initial_game_ids(
             GameSession.id.not_in(exclude_game_ids)
         ).order_by(
             GameRound.initial_peek_deadline_at,
+            GameSession.id
+        ).limit(
+            limit=limit
+        )
+    ).scalars().all()
+
+    return list(game_ids)
+
+def find_expired_round_intermission_ids(
+    session: Session,
+    limit: int,
+    exclude_game_ids: list[UUID]
+)->list[UUID]:
+    assert limit > 0
+
+    now = datetime.now(timezone.utc)
+    game_ids = session.execute(
+        select(GameSession.id).join(
+            GameRound,
+            GameRound.game_session_id == GameSession.id
+        ).where(
+            GameSession.state == "Playing",
+            GameSession.ended_at.is_(None),
+            GameRound.state == "RoundIntermission",
+            GameRound.ready_deadline_at.is_not(None),
+            GameRound.ready_deadline_at <= now,
+            GameSession.id.not_in(exclude_game_ids)
+        ).order_by(
+            GameRound.ready_deadline_at,
             GameSession.id
         ).limit(
             limit=limit
@@ -155,6 +185,56 @@ def process_initial_peek_timeout()->list[UUID]:
 
     return transitioned_game_ids
 
+def process_round_intermission_timeout()->list[UUID]:
+    try:
+        with Session(engine) as session:
+            timeout_game_session_ids = find_expired_round_intermission_ids(
+                session,
+                settings.game_timeout_batch_size,
+                list(retry_after_by_game_ids.keys())
+            )
+
+        if not timeout_game_session_ids:
+            return []
+    except Exception as exc:
+        logger.exception(
+            "find expired round intermission occurs exception",
+            exc_info=exc
+        )
+        return []
+
+    transitioned_game_ids: list[UUID] = []
+    for game_session_id in timeout_game_session_ids:
+        if stop_event.is_set():
+            break
+
+        try:
+            with Session(engine) as session:
+                result = expire_round_intermission(
+                    session,
+                    game_session_id
+                )
+
+                if result.status == "Transitioned":
+                    retry_after_by_game_ids.pop(game_session_id, None)
+                    transitioned_game_ids.append(game_session_id)
+                    logger.info(
+                        "game %s expire round intermission transition success",
+                        game_session_id
+                    )
+        except Exception as exc:
+            retry_after_by_game_ids[game_session_id] = (
+                monotonic() + 5.0
+            )
+            logger.exception(
+                "game %s expire round intermission occurs exception",
+                game_session_id,
+                exc_info=exc
+            )
+            continue
+
+    return transitioned_game_ids
+
 def process_game_turn_timeout()->list[UUID]:
     try:
         with Session(engine) as session:
@@ -208,6 +288,7 @@ def process_due_timeouts()->list[UUID]:
     clear_retry_after_games()
     return (
         process_initial_peek_timeout() +
+        process_round_intermission_timeout() +
         process_game_turn_timeout()
     )
 

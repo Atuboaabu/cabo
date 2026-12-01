@@ -149,5 +149,8 @@ class AbilityUndoDiscardChangedException(Exception):
 class CaboAlreadyCalledException(Exception):
     pass
 
+class RoundIntermissionException(Exception):
+    pass
+
 class CaboNotAllowedException(Exception):
     pass

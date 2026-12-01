@@ -392,6 +392,26 @@ def expire(fixture: GameFixture):
         )
 
 
+def start_next_round(fixture: GameFixture):
+    with Session(engine) as session:
+        game_round = session.execute(
+            select(GameRound).where(
+                GameRound.game_session_id == fixture.game_session_id,
+                GameRound.state == "RoundIntermission",
+            )
+        ).scalar_one()
+        game_round.ready_deadline_at = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)
+        )
+        session.commit()
+
+    with Session(engine) as session:
+        return game.expire_round_intermission(
+            session,
+            fixture.game_session_id,
+        )
+
+
 def call_cabo(
     fixture: GameFixture,
     request_id: uuid.UUID,
@@ -789,7 +809,8 @@ def test_empty_draw_pile_settles_round_and_starts_next_round():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
             assert (
                 next_round.starting_game_player_id
                 == fixture.player_by_seat[0]
@@ -820,6 +841,27 @@ def test_empty_draw_pile_settles_round_and_starts_next_round():
             assert main_card.face_up is False
             assert old_card.location == "DiscardPile"
             assert old_card.face_up is True
+
+            card_in_new_round_count = session.execute(
+                select(func.count()).select_from(GameCard).where(
+                    GameCard.game_session_id == fixture.game_session_id,
+                    GameCard.game_round_id == next_round.id,
+                )
+            ).scalar_one()
+            assert card_in_new_round_count == 0
+
+        assert start_next_round(fixture).status == "Transitioned"
+
+        with Session(engine) as session:
+            next_round = session.execute(
+                select(GameRound).where(
+                    GameRound.game_session_id == fixture.game_session_id,
+                    GameRound.round_number == 2,
+                )
+            ).scalar_one()
+            assert next_round.state == "InitialReveal"
+            assert next_round.ready_deadline_at is None
+            assert next_round.initial_peek_deadline_at is not None
 
             card_in_new_round_count = session.execute(
                 select(func.count()).select_from(GameCard).where(
@@ -1302,7 +1344,8 @@ def test_discard_last_draw_pile_card_settles_round():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
             assert (
                 next_round.starting_game_player_id
                 == fixture.player_by_seat[1]
@@ -1746,12 +1789,13 @@ def test_timeout_not_applicable_after_round_left_playing():
                 select(GameRound).where(
                     GameRound.game_session_id == fixture.game_session_id,
                     GameRound.state.in_(
-                        ("InitialReveal", "Playing", "FinalTurns", "Settling")
+                        ("RoundIntermission", "InitialReveal", "Playing",
+                         "FinalTurns", "Settling")
                     ),
                 )
             ).scalar_one()
             assert active_round.round_number == 2
-            assert active_round.state == "InitialReveal"
+            assert active_round.state == "RoundIntermission"
 
 
 def test_multi_replace_success_freezes_then_commits_at_chosen_position():
@@ -2287,7 +2331,8 @@ def test_multi_replace_last_main_card_three_card_mismatch_applies_house_rule():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
 
             replace_row = session.execute(
                 select(GameTurnReplace).where(
@@ -3726,7 +3771,8 @@ def test_final_turns_progress_clockwise_then_settle_and_start_next_round():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
             assert (
                 next_round.starting_game_player_id
                 == fixture.player_by_seat[0]
@@ -3747,11 +3793,28 @@ def test_final_turns_progress_clockwise_then_settle_and_start_next_round():
         )
 
         next_round_view = get_game_view(fixture, seat=1)
-        assert next_round_view.phase == "InitialPeek"
+        assert next_round_view.phase == "RoundIntermission"
+        assert next_round_view.ready_deadline_at is not None
+        assert next_round_view.active_turn is None
+        assert all(
+            player.next_round_ready is False
+            for player in next_round_view.players
+        )
 
         after_settlement_cabo = call_cabo(fixture, uuid.uuid4())
         assert after_settlement_cabo.status == "Rejected"
-        assert after_settlement_cabo.reason == "CABO_NOT_ALLOWED"
+        assert after_settlement_cabo.reason == "ROUND_INTERMISSION"
+
+        assert start_next_round(fixture).status == "Transitioned"
+
+        started_view = get_game_view(fixture, seat=1)
+        assert started_view.phase == "InitialPeek"
+        assert started_view.ready_deadline_at is None
+        assert started_view.initial_peek_deadline_at is not None
+
+        after_start_cabo = call_cabo(fixture, uuid.uuid4())
+        assert after_start_cabo.status == "Rejected"
+        assert after_start_cabo.reason == "CABO_NOT_ALLOWED"
 
 
 def test_call_cabo_with_empty_draw_pile_settles_without_final_turns():
@@ -3794,7 +3857,8 @@ def test_call_cabo_with_empty_draw_pile_settles_without_final_turns():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
 
 
 def test_final_turn_emptying_draw_pile_settles_before_remaining_players():
@@ -3855,7 +3919,8 @@ def test_final_turn_emptying_draw_pile_settles_before_remaining_players():
                     GameRound.round_number == 2,
                 )
             ).scalar_one()
-            assert next_round.state == "InitialReveal"
+            assert next_round.state == "RoundIntermission"
+            assert next_round.ready_deadline_at is not None
 
 
 def test_cabo_failure_applies_penalty_and_tie_counts_as_success():
