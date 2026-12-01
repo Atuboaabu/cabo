@@ -6,7 +6,7 @@ import { createRealRoomState } from './real-room-state.js';
 import { createGameApi } from './game-api.js';
 import { createGameSocket } from './game-ws.js';
 import { createRealGameState } from './real-game-state.js';
-import { realGameMarkup, timeText } from './real-game-page.js';
+import { realGameMarkup, timeText, abilityPickComplete } from './real-game-page.js';
 
 const root=document.querySelector('#app');
 let screen='auth',authMode='login',notice='';
@@ -16,6 +16,9 @@ let verificationRequestPending=false;
 let realAuthState='checking', realAccount=null, realAuthError='', realBusy=false;
 let realRoomConfirmation=null, realRoomDialogReturnFocus=null;
 let activeDialog=null;
+// Ephemeral per-card UI state only; the value itself stays in the game state.
+let drawnCardOpen=false, drawnCardKey=null;
+let pickOpen=false, pickKey=null, placementOpen=false, placementKey=null;
 const DIALOG_FOCUSABLE='button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 function dialogFocusables(node){return [...node.querySelectorAll(DIALOG_FOCUSABLE)];}
 function restoreDialogFocus(target){
@@ -80,6 +83,143 @@ function updateRealGameClock(state){
   if(abilityNode.textContent!==text)abilityNode.textContent=text;
  }
 }
+function drawnCardStateKey(s){
+ const c=s.context;
+ if(!c||c.decision_type!=='HandleMainCard'||s.command||s.outcomeUnknown)return null;
+ const fromDraw=c.main_card?.source==='DrawPile';
+ const value=fromDraw?s.currentActionValue:c.main_card?.value;
+ return Number.isInteger(value)?(c.turn_id||'')+':'+c.main_card.source+':'+value:null;
+}
+// Auto-open once per obtained card; a dismissal sticks until the next card.
+function syncDrawnCardUi(s){
+ const key=drawnCardStateKey(s);
+ if(key===null){drawnCardOpen=false;drawnCardKey=null;}
+ else if(key!==drawnCardKey){drawnCardKey=key;drawnCardOpen=true;}
+ return drawnCardOpen;
+}
+function syncGameDrawnDialog(){
+ const node=root.querySelector('[data-real-game-drawn] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissDrawnCard(),root.querySelector('[data-action="realGameViewDrawn"]'));
+}
+function dismissDrawnCard({restore=true}={}){
+ drawnCardOpen=false;
+ const veil=root.querySelector('[data-real-game-drawn]');
+ if(veil?.remove)veil.remove();else render();
+ deactivateDialog({restore});
+}
+let revealOpen=false, revealKey=null;
+// Auto-open once per ability reveal decision; a dismissal sticks until the next one.
+function syncRevealUi(s){
+ const key=revealStateKey(s);
+ if(key===null){revealOpen=false;revealKey=null;}
+ else if(key!==revealKey){revealKey=key;revealOpen=true;}
+ return revealOpen;
+}
+function revealStateKey(s){
+ const c=s.context;
+ if(!c||c.decision_type!=='ObserveAbilityReveal'||s.terminal)return null;
+ return (c.turn_id||'')+':'+(c.ability_reveal?.decision_token||'');
+}
+function syncGameRevealDialog(){
+ const node=root.querySelector('[data-real-game-reveal] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissReveal(),root.querySelector('[data-action="realGameEndAbility"]'));
+}
+function dismissReveal({restore=true}={}){
+ revealOpen=false;
+ const veil=root.querySelector('[data-real-game-reveal]');
+ if(veil?.remove)veil.remove();else render();
+ deactivateDialog({restore});
+}
+// A completed ability target pick confirms through a dialog, so the table stays
+// clickable while the player is still choosing.
+function pickStateKey(s){
+ const c=s.context;
+ if(!c||c.decision_type!=='ChooseAbilityTarget'||s.terminal)return null;
+ const a=c.ability_targets,sel=s.abilitySelection;
+ if(!a||!abilityPickComplete(a,sel))return null;
+ const pick=sel.type==='Peek'?'p'+sel.position:sel.type==='Spy'?'s'+sel.ownerAccountId+':'+sel.position
+  :'w'+sel.ownPosition+'>'+sel.otherOwnerAccountId+':'+sel.otherPosition;
+ return (c.turn_id||'')+':'+a.decision_token+':'+pick;
+}
+function syncPickUi(s){
+ const key=pickStateKey(s);
+ if(key===null){pickOpen=false;pickKey=null;}
+ else if(key!==pickKey){pickKey=key;pickOpen=true;}
+ return pickOpen;
+}
+function syncGamePickDialog(){
+ const node=root.querySelector('[data-real-game-pick] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissPick(),root.querySelector('[data-action="realGameEndAbility"]'));
+}
+function dismissPick({restore=true}={}){
+ pickOpen=false;pickKey=null;
+ realGames.clearSelection();
+ deactivateDialog({restore});
+}
+function placementStateKey(s){
+ const c=s.context;
+ if(!c||c.decision_type!=='HandleReplacePlacement'||s.terminal)return null;
+ return (c.turn_id||'')+':'+(c.replace_placement?.decision_token||'');
+}
+function syncPlacementUi(s){
+ const key=placementStateKey(s);
+ if(key===null){placementOpen=false;placementKey=null;}
+ else if(key!==placementKey){placementKey=key;placementOpen=true;}
+ return placementOpen;
+}
+function syncGamePlacementDialog(){
+ const node=root.querySelector('[data-real-game-placement] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissPlacement(),root.querySelector('[data-action="realGameViewPlacement"]'));
+}
+function dismissPlacement({restore=true}={}){
+ placementOpen=false;
+ const veil=root.querySelector('[data-real-game-placement]');
+ if(veil?.remove)veil.remove();else render();
+ deactivateDialog({restore});
+}
+// One-off game confirmations (Call CABO, ending initial peek early) use the same
+// ivory dialog as every other decision, never the browser's native confirm().
+let gameConfirm=null, gameConfirmReturnFocus=null;
+function gameConfirmMarkup(){
+ if(!gameConfirm)return '';
+ return '<div class="veil" data-real-game-confirm><section class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="real-game-confirm-title" aria-describedby="real-game-confirm-message" tabindex="-1">'+
+  '<h2 id="real-game-confirm-title">'+esc(gameConfirm.title)+'</h2>'+
+  '<p class="modal-note" id="real-game-confirm-message">'+esc(gameConfirm.message)+'</p>'+
+  '<div class="button-row"><button type="button" class="outline" data-action="realGameConfirmCancel" data-modal-cancel>取消</button>'+
+  '<button type="button" class="'+(gameConfirm.danger?'danger':'primary')+'" data-action="realGameConfirmApprove">'+esc(gameConfirm.confirmLabel||'确认')+'</button></div>'+
+  '</section></div>';
+}
+function openGameConfirm(confirmation,returnTarget){
+ gameConfirm=confirmation;
+ gameConfirmReturnFocus=returnTarget||document.activeElement;
+ const shell=root.querySelector('.app-shell');
+ if(shell?.insertAdjacentHTML){
+  shell.insertAdjacentHTML('beforeend',gameConfirmMarkup());
+  syncGameConfirmDialog();
+ }else render();
+}
+function syncGameConfirmDialog(){
+ const node=root.querySelector('[data-real-game-confirm] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissGameConfirm(),gameConfirmReturnFocus);
+}
+function dismissGameConfirm({restore=true}={}){
+ gameConfirm=null;
+ const veil=root.querySelector('[data-real-game-confirm]');
+ if(veil?.remove)veil.remove();else render();
+ deactivateDialog({restore});
+ gameConfirmReturnFocus=null;
+}
+function approveGameConfirm(){
+ const c=gameConfirm;
+ if(!c)return;
+ dismissGameConfirm({restore:false});
+ c.onApprove();
+}
 async function copyRealRoomCode(button){
  const code=root.querySelector('.real-room-code')?.textContent?.trim()||'';
  if(!code)return;
@@ -126,6 +266,8 @@ const enterRealGame=(id,roomId)=>{
  if(realAuthState!=='authenticated'||!id)return;
  if(screen==='real-game'&&realGames.state.gameId===id)return;
  notice='';screen='real-game';realRooms.pauseNotifications();
+ drawnCardOpen=false;drawnCardKey=null;revealOpen=false;revealKey=null;
+ pickOpen=false;pickKey=null;placementOpen=false;placementKey=null;
  void realGames.enter(id,roomId);render();
 };
 function discoveredGame(room){
@@ -228,14 +370,45 @@ function dismissRealRoomDialog({restore=true}={}){
  deactivateDialog({restore});
  realRoomDialogReturnFocus=null;
 }
+function topAccountMarkup(){
+ if(realAuthState!=='authenticated'||!realAccount)return '';
+ return '<div class="top-account" aria-label="当前登录账号">'+
+  '<span class="top-account-avatar" aria-hidden="true">'+esc(realAccount.username[0]||'?')+'</span>'+
+  '<span class="top-account-copy"><strong>'+esc(realAccount.username)+'</strong><small>'+esc(realAccount.email)+'</small></span>'+
+  '<button type="button" class="outline small top-logout" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button></div>';
+}
 function shell(inner,cls=''){
  const mode=screen==='real-account'?'账号大厅':screen==='real-game'?'对局':
   realAuthState==='checking'?'正在认证':realAuthState==='unavailable'?'认证不可用':
   authMode==='registered'?'账号注册':authMode==='register'?'账号注册':'账号登录';
- return '<div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-icon">♤</span>cabo</div><div class="top-actions"><span class="mode-tag">'+mode+'</span></div></header>'+
+ return '<div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-icon">♤</span>cabo</div><div class="top-actions">'+(topAccountMarkup()||'<span class="mode-tag">'+mode+'</span>')+'</div></header>'+
   (notice?'<div class="notice '+(notice.startsWith('✕')?'error':notice.startsWith('✓')?'success':'')+'" role="'+(notice.startsWith('✕')?'alert':'status')+'">'+esc(notice)+btn('×','dismiss','close')+'</div>':'')+
   '<main class="main '+cls+'">'+inner+'</main><footer class="footer">一张圆桌，一起 CABO。</footer>'+
-  (screen==='real-account'?realRoomDialogMarkup():'')+'</div>';
+  (screen==='real-account'?realRoomDialogMarkup():screen==='real-game'?gameConfirmMarkup():'')+'</div>';
+}
+const seatLayouts={
+ 1:[[50,84]],
+ 2:[[50,84],[50,18]],
+ 3:[[50,84],[16,30],[84,30]],
+ 4:[[50,84],[15,46],[50,18],[85,46]]
+};
+function roomSeatsMarkup(r,members,lobby,isHost,locked){
+ const viewer=Math.max(0,members.findIndex(member=>member.account_id===realAccount.id));
+ const layout=seatLayouts[Math.min(4,Math.max(1,members.length))];
+ return members.map((member,index)=>{
+  const pos=layout[(index-viewer+members.length)%members.length];
+  const self=member.account_id===realAccount.id;
+  const roomHost=member.account_id===r.host_account_id;
+  const kick=lobby&&isHost&&!self&&!roomHost
+   ? '<button type="button" class="small outline seat-kick" data-action="realRoomKick:'+esc(member.account_id)+'" '+(locked?'disabled':'')+'>踢出</button>'
+   : '';
+  const ready=roomHost?'':'<span class="seat-chip '+(member.is_ready?'ready':'unready')+'">'+(member.is_ready?'✓ 已准备':'○ 未准备')+'</span>';
+  const caption=ready||kick?'<div class="seat-caption">'+ready+kick+'</div>':'';
+  return '<div class="member seat'+(self?' is-you':'')+'" data-room-member="'+esc(member.account_id)+'" style="--seat-x:'+pos[0]+'%;--seat-y:'+pos[1]+'%">'+
+   '<div class="seat-name"><span class="player-bubble seat-avatar" aria-hidden="true">'+(self?'你':esc(member.username[0]||'?'))+'</span><strong>'+esc(member.username)+'</strong>'+(roomHost?'<span class="gold-chip">房主</span>':'')+'</div>'+
+   caption+
+  '</div>';
+ }).join('');
 }
 function realRoomPanel(){
  const room=realRooms.state,waiting=!!room.pending;
@@ -251,8 +424,7 @@ function realRoomPanel(){
      : '<p>服务器尚未确认你的房间访问资格。</p><p class="hint">确认成功前暂不可创建或加入房间；可以重新查询或退出登录。</p>';
   return '<section class="real-room-area">'+statePanel({
    tone:room.error?'error':'info',eyebrow:'ROOM STATUS',title,error:room.error,body:details,busy:waiting,
-   actions:btn('重新查询当前房间','realRoomRecheck','primary',waiting||realBusy)+
-    btn('退出登录','realLogout','outline',realBusy)
+   actions:btn('重新查询当前房间','realRoomRecheck','primary',waiting||realBusy)
   })+'</section>';
  }
  const error=room.error?'<p class="real-room-feedback" data-tone="error" role="alert">'+esc(room.error)+'</p>':'';
@@ -274,18 +446,37 @@ function realRoomPanel(){
    :members.some(member=>member.account_id!==r.host_account_id&&!member.is_ready)?'所有其他玩家准备后才能开始游戏。'
    :null;
   const startReasonMarkup=lobby&&isHost&&startReason?'<p class="hint real-start-reason" id="real-start-reason" role="status">'+esc(startReason)+'</p>':'';
-  const lobbyActions=lobby?'<div class="real-lobby-actions">'
-   +(!isHost?'<button type="button" class="primary" data-action="realRoomReady" '+(locked?'disabled':'')+'>'+(me.is_ready?'取消准备':'准备')+'</button>':'')
-   +'<button type="button" class="outline" data-action="realRoomLeave" '+(locked?'disabled':'')+'>离开房间</button>'
-   +(isHost?'<button type="button" class="primary" data-action="realRoomStart" '+(lobby&&!locked&&realRooms.allowedMutation('start')?'':'disabled'+(startReason?' aria-describedby="real-start-reason"':''))+'>开始游戏</button><button type="button" class="danger" data-action="realRoomDisband" '+(locked?'disabled':'')+'>解散房间</button>':'')
+  const lobbyActions=lobby?'<div class="real-lobby-actions table-dock-actions">'
+   +(!isHost?'<button type="button" class="primary dock-wide" data-action="realRoomReady" '+(locked?'disabled':'')+'>'+(me.is_ready?'取消准备':'准备')+'</button>':'')
+   +(isHost?'<button type="button" class="primary table-start" data-action="realRoomStart" '+(lobby&&!locked&&realRooms.allowedMutation('start')?'':'disabled'+(startReason?' aria-describedby="real-start-reason"':''))+'>开始游戏</button>':'')
+   +'<button type="button" class="outline'+(!isHost?' dock-wide':'')+'" data-action="realRoomLeave" '+(locked?'disabled':'')+'>离开房间</button>'
+   +(isHost?'<button type="button" class="danger" data-action="realRoomDisband" '+(locked?'disabled':'')+'>解散房间</button>':'')
    +'</div>':'';
-  return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">房间</span><h2>当前房间</h2></div><button type="button" class="outline" data-action="realRoomRefresh" '+(waiting?'disabled':'')+'>刷新房间</button></div>'
-   +pending+error+(r?'<article class="paper-card real-room-card"><div class="room-summary"><div><span class="eyebrow">房间码</span><div class="room-code-row"><strong class="real-room-code">'+esc(r.room_code)+'</strong><button type="button" class="outline real-room-copy" data-action="realRoomCopy" '+(waiting?'disabled':'')+'>复制房间码</button></div><span class="copy-feedback" data-copy-status role="status" aria-live="polite"></span></div><div><span>房间状态</span><strong>'+esc(roomStateLabel(r.state))+'</strong></div><div><span>成员人数</span><strong>'+members.length+' / 4</strong></div></div><p class="hint">房主：'+esc(members.find(m=>m.account_id===r.host_account_id)?.username||'—')+'</p>'+(room.stale?'<p class="real-room-feedback" data-tone="info" role="status">这是上次确认的房间信息，请刷新后核实最新状态。</p>':'')
-   +(r.state==='Playing'?'<p class="real-room-feedback" role="status" data-tone="info"><strong>游戏已开始。</strong> '+(knownGame?'游戏信息已同步，可进入游戏。':'游戏信息尚未同步，请刷新房间。')+'</p>'+(knownGame?'<button type="button" class="primary" data-action="realGameResume" '+(room.stale||waiting||room.outcomeUnknown?'disabled':'')+'>进入真实游戏</button>':''):'')
-   +'<h3>成员与座位</h3><div class="member-list">'+members.map(m=>'<div class="member" data-room-member="'+esc(m.account_id)+'"><div class="avatar">'+esc(m.username[0]||'?')+'</div><div><strong>'+esc(m.username)+'</strong> '+(m.account_id===realAccount.id?'<span class="gold-chip">你</span>':'')+'<small>座位 '+esc(m.seat_index+1)+'</small></div><div class="member-meta">'+(m.account_id===r.host_account_id?'<span class="gold-chip">房主</span>':'')+'<span class="'+(m.is_ready?'ready':'unready')+'">'+(m.is_ready?'✓ 已准备':'○ 未准备')+'</span>'+(lobby&&isHost&&m.account_id!==me.account_id&&m.account_id!==r.host_account_id?'<button type="button" class="small outline" data-action="realRoomKick:'+esc(m.account_id)+'" '+(locked?'disabled':'')+'>踢出</button>':'')+'</div></div>').join('')+'</div>'+lobbyActions+startReasonMarkup+'</article>'
+  const playingMarkup=r?.state==='Playing'
+   ? '<p class="real-room-feedback table-play-state" role="status" data-tone="info"><strong>游戏已开始。</strong> '+(knownGame?'游戏信息已同步，可进入游戏。':'游戏信息尚未同步，请刷新房间。')+'</p>'+(knownGame?'<button type="button" class="primary table-enter" data-action="realGameResume" '+(room.stale||waiting||room.outcomeUnknown?'disabled':'')+'>进入真实游戏</button>':'')
+   : '';
+  const seats=r?roomSeatsMarkup(r,members,lobby,isHost,locked):'';
+  const hostName=members.find(member=>member.account_id===r?.host_account_id)?.username||'—';
+  const roomMeta=r?'<div class="room-meta" role="group" aria-label="房间信息">'
+   +'<span class="room-meta-code"><small>房间码</small><strong class="real-room-code">'+esc(r.room_code)+'</strong><button type="button" class="outline small real-room-copy" data-action="realRoomCopy" aria-label="复制房间码" '+(waiting?'disabled':'')+'>复制</button><span class="copy-feedback" data-copy-status role="status" aria-live="polite"></span></span>'
+   +'<span class="room-meta-item"><small>状态</small><strong>'+esc(roomStateLabel(r.state))+'</strong></span>'
+   +'<span class="room-meta-item"><small>人数</small><strong>'+members.length+' / 4</strong></span>'
+   +'<span class="room-meta-item room-meta-host"><strong>房主：'+esc(hostName)+'</strong></span>'
+   +'</div>':'';
+  const tableDock=lobbyActions||playingMarkup||room.stale
+   ?'<div class="table-dock">'
+    +(room.stale?'<p class="real-room-feedback" data-tone="info" role="status">这是上次确认的房间信息，请刷新后核实最新状态。</p>':'')
+    +playingMarkup+lobbyActions+startReasonMarkup+
+   '</div>'
+   :'';
+  return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>当前房间</h2><p class="hint">2–4 人围桌，新成员自动落座。</p></div><button type="button" class="outline" data-action="realRoomRefresh" '+(waiting?'disabled':'')+'>刷新房间</button></div>'
+   +pending+error+roomMeta+(r?'<article class="real-room-card room-table-card"><div class="room-table" data-room-count="'+members.length+'">'+
+    '<div class="room-table-felt" aria-hidden="true"><span class="felt-pip pip-a">♤</span><span class="felt-pip pip-b">♧</span><span class="felt-line"></span></div>'+
+    '<h3 class="sr-only">成员与座位</h3><div class="member-list seat-ring">'+seats+'</div>'+
+    tableDock+'</div></article>'
    :statePanel({tone:'error',eyebrow:'ROOM ACCESS',title:'房间信息暂不可用',error:room.error,
      body:'<p>服务器尚未确认房间访问权限，目前不展示成员。</p><p class="hint">如查询失败，请点击「刷新房间」。网络错误并不代表房间已解散。</p>',
-     actions:btn('刷新房间','realRoomRefresh','primary',waiting||realBusy)+btn('退出登录','realLogout','outline',realBusy)}))+'</section>';
+     actions:btn('刷新房间','realRoomRefresh','primary',waiting||realBusy)}))+'</section>';
  }
  return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>房间大厅</h2><p class="hint">加入朋友的牌桌，或自己开一桌。</p></div></div>'+pending+error
  +'<div class="paper-card lobby-entry">'
@@ -356,7 +547,9 @@ function renderSilentRoom(){
  return true;
 }
 function realAccountPage(){
- return shell('<section class="dashboard real-account-page"><div class="account-hero"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div><aside class="account-strip" aria-label="账号信息"><div class="account-strip-main"><div class="avatar" aria-hidden="true">'+esc(realAccount.username[0]||'?')+'</div><div class="account-strip-copy"><strong>'+esc(realAccount.username)+'</strong><small>'+esc(realAccount.email)+'</small></div><div class="account-strip-actions"><button type="button" class="outline small" data-action="realLogout" '+(realBusy?'disabled':'')+'>退出登录</button></div></div><p id="real-auth-feedback" class="hint form-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p></aside></div>'+realRoomPanel()+'</section>','dashboard-main');
+ return shell('<section class="dashboard real-account-page"><div class="account-hero"><div class="intro"><span class="eyebrow">账号与房间</span><h1>欢迎回来，'+esc(realAccount.username)+'</h1><p>创建或加入房间，和朋友开始一局 CABO。</p></div><span class="account-ornament" aria-hidden="true">♤</span></div>'+
+  '<p id="real-auth-feedback" class="hint form-feedback account-feedback" '+(realAuthError?'data-tone="error" role="alert"':'role="status"')+' aria-live="polite">'+esc(realAuthError)+'</p>'+
+  realRoomPanel()+'</section>','dashboard-main');
 }
 function realAuthLoading(){
  return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在检查登录状态…</h2><p class="subtitle" role="status">正在通过服务器恢复会话。</p><p class="hint">此操作只读取账号状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
@@ -380,8 +573,14 @@ function authentication(){
  return shell('<section class="auth-stage"><div class="felt-table" aria-hidden="true"><div class="table-line"></div><div class="ornamental-deck">♠<small>CABO</small></div></div><div class="auth-panel"><div class="ornament">♧　♤　♧</div><h1 class="auth-logo">cabo</h1><div class="rule"></div><h2>'+heading+'</h2><p class="subtitle">'+subtitle+'</p><form id="auth-form">'+email+nickname+password+confirmation+code+'<button class="primary full" type="submit">'+submit+'</button>'+(registration?'<p class="hint form-feedback" id="registration-feedback" role="status" aria-live="polite"></p>':'<p class="hint form-feedback" id="login-feedback" role="status" aria-live="polite"></p>')+'</form><div class="auth-bottom">'+authLinks.map(([mode,label])=>'<a href="#'+mode+'" data-auth="'+mode+'">'+label+'</a>').join(' · ')+'</div></div></section>','auth-main');
 }
 function render(){
+ if(screen!=='real-game')gameConfirm=null;
  if(screen==='real-game'&&realAuthState==='authenticated'){
-  root.innerHTML=shell(realGameMarkup(realGames.state),'game-main');return;
+  const showDrawnCard=syncDrawnCardUi(realGames.state);
+  const showReveal=syncRevealUi(realGames.state);
+  const showPick=syncPickUi(realGames.state);
+  const showPlacement=syncPlacementUi(realGames.state);
+  root.innerHTML=shell(realGameMarkup(realGames.state,{showDrawnCard,showReveal,showPick,showPlacement}),'game-main');
+  syncGameDrawnDialog();syncGameRevealDialog();syncGamePickDialog();syncGamePlacementDialog();syncGameConfirmDialog();return;
  }
  if(realAuthState==='checking'){root.innerHTML=realAuthLoading();return;}
  if(realAuthState==='unavailable'){root.innerHTML=realAuthUnavailable();return;}
@@ -583,7 +782,21 @@ root.addEventListener('click',e=>{
  if(a==='requestRegistrationCode'){requestRealRegistrationCode(el);return;}
  if(a==='realGameRefresh'){void realGames.sync();return;}
   if(a==='realGameRetry'){void realGames.retry();return;}
-  if(a==='realGameEnd'){const s=realGames.state;const me=s.view?.players.find(p=>p.account_id===s.view.viewer_account_id);if(me&&me.initial_peek_confirmed_positions.length<2&&!window.confirm('剩余查看机会将作废，确认结束？'))return;void realGames.complete();return;}
+  if(a==='realGameEnd'){
+   const s=realGames.state;
+   const me=s.view?.players.find(p=>p.account_id===s.view.viewer_account_id);
+   const remaining=me?2-me.initial_peek_confirmed_positions.length:0;
+   if(me&&remaining>0){
+    openGameConfirm({
+     title:'结束初始查看',
+     message:'还有 '+remaining+' 次查看机会，结束后将作废。确认结束？',
+     confirmLabel:'结束查看',
+     onApprove:()=>{void realGames.complete();}
+    },el);
+    return;
+   }
+   void realGames.complete();return;
+  }
   if(a==='realGameBack'){
    if(realGames.state.terminal){void returnToRoomAfterGame();return;}
    realGames.reset({keepLocator:true});screen='real-account';render();return;
@@ -596,6 +809,11 @@ root.addEventListener('click',e=>{
   if(a==='realGameDiscardDrawn'){void realGames.discardDrawn();return;}
   if(a==='realGameReplaceSelected'){void realGames.replaceSelected();return;}
   if(a==='realGameClearSelection'){realGames.clearSelection();return;}
+  if(a==='realGameViewDrawn'){drawnCardOpen=true;render();return;}
+  if(a==='realGameCloseDrawn'){dismissDrawnCard();return;}
+  if(a==='realGameViewPlacement'){placementOpen=true;render();return;}
+  if(a==='realGameClosePlacement'){dismissPlacement();return;}
+  if(a==='realGameResetPick'){dismissPick();return;}
   if(a.startsWith('realGameUseAbility:')){void realGames.useAbility(a.slice('realGameUseAbility:'.length));return;}
   if(a.startsWith('realGameSelectReplace:')){realGames.toggleReplace(Number(a.slice('realGameSelectReplace:'.length)));return;}
   if(a.startsWith('realGamePlacementPosition:')){
@@ -610,13 +828,23 @@ root.addEventListener('click',e=>{
    return;
   }
   if(a==='realGameConfirmAbility'){void realGames.confirmAbility();return;}
+  if(a==='realGameViewReveal'){revealOpen=true;render();return;}
   if(a==='realGameEndAbility'){void realGames.endAbility();return;}
   if(a==='realGameUndoAbility'){void realGames.undoAbility();return;}
   if(a==='realGameCallCabo'){
    if(!realGames.state.context?.legal_actions.includes('CallCabo'))return;
-   if(window.confirm('确认呼叫 CABO？本轮将进入最后行动。'))void realGames.callCabo();
+   openGameConfirm({
+    title:'呼叫 CABO',
+    message:'确认呼叫 CABO？本轮将进入最后行动。',
+    confirmLabel:'确认呼叫',
+    onApprove:()=>{
+     if(realGames.state.context?.legal_actions.includes('CallCabo'))void realGames.callCabo();
+    }
+   },el);
    return;
   }
+  if(a==='realGameConfirmCancel'){dismissGameConfirm();return;}
+  if(a==='realGameConfirmApprove'){approveGameConfirm();return;}
   if(a.startsWith('realAbilityPeek:')){realGames.selectPeekTarget(Number(a.slice('realAbilityPeek:'.length)));return;}
   if(a.startsWith('realAbilitySpy:')){
    const [owner,position]=a.slice('realAbilitySpy:'.length).split(':');

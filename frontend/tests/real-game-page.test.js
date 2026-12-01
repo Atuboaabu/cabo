@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {realGameMarkup} from '../src/real-game-page.js';
+import {realGameMarkup, abilityPickComplete} from '../src/real-game-page.js';
 
 const game='11111111-1111-4111-8111-111111111111';
 const room='22222222-2222-4222-8222-222222222222';
@@ -46,7 +46,7 @@ function state(overrides={}){
   remainingSeconds:null,peekAllowed:false,turnRemainingSeconds:45,context:context(),
   currentActionValue:null,abilityReveal:null,abilityRemainingSeconds:null,
   replaceSelection:[],abilitySelection:null,result:null,resultLoading:false,
-  resultError:'',showResult:false,terminal:false,...overrides
+  resultError:'',showResult:false,roundPopup:false,terminal:false,...overrides
  };
 }
 function roundPlayer(account_id,username,seat_index,overrides={}){
@@ -119,7 +119,7 @@ test('InitialPeek private values stay in visible text, never in ARIA or title',(
  assert.ok(!/title="[^"]*Swap/.test(html));
 });
 
-test('A drawn card is shown only in the private panel for a DrawPile main card',()=>{
+test('A plain drawn card shows only its number in the popup',()=>{
  const html=realGameMarkup(state({
   currentActionValue:6,
   context:context({
@@ -128,11 +128,257 @@ test('A drawn card is shown only in the private panel for a DrawPile main card',
    replace_targets:[{owner_account_id:me,position:0,face_up:false}]
   })
  }));
- assert.ok(html.includes('仅你可见'));
- assert.ok(html.includes('<strong class="secret-value">6</strong>'));
+ assert.ok(html.includes('data-real-game-drawn'));
+ assert.ok(html.includes('role="dialog"'));
+ assert.ok(html.includes('<span class="drawn-card-number">6</span>'),'the face is just the number');
+ assert.ok(!html.includes('drawn-card-ability'),'no ability block on a plain card');
+ assert.ok(!html.includes('仅你可见'),'privacy hints are removed');
+ assert.ok(!html.includes('drawn-card-note'),'rule explanations are removed');
+ assert.ok(!html.includes('普通牌'),'no "plain card" caption');
+ assert.ok(html.includes('查看这张牌'));
+ assert.ok(html.includes('弃掉抽到的牌 · 不发动功能'),'plain discard forfeits the ability');
+ assert.ok(!html.includes('secret-card'),'the inline private block is gone');
+ assert.ok(!html.includes('realGameUseAbility'),'value 6 has no ability action');
  assert.ok(!/aria-label="[^"]*6/.test(html));
  assert.ok(!/title="[^"]*6/.test(html));
  assert.ok(!/data-[a-z-]*="[^"]*6/.test(html),'private value must not enter data attributes');
+});
+
+test('An ability drawn card shows number plus ability name and the matching action',()=>{
+ const html=realGameMarkup(state({
+  currentActionValue:7,
+  context:context({
+   decision_type:'HandleMainCard',main_card:{source:'DrawPile'},
+   legal_actions:['DiscardDrawPileCard','UsePeek','SingleCardReplace'],
+   replace_targets:[{owner_account_id:me,position:0,face_up:false}]
+  })
+ }));
+ assert.ok(html.includes('<span class="drawn-card-number">7</span>'));
+ assert.ok(html.includes('<span class="drawn-card-ability">Peek</span>'),'the face reads "7 Peek"');
+ assert.ok(html.includes('data-action="realGameUseAbility:Peek"'));
+ assert.ok(html.includes('弃掉并发动 Peek'),'the ability is operated together with the card');
+ assert.ok(!html.includes('秘密查看自己 1 张背面牌'),'no rule text on the card');
+ assert.ok(!html.includes('功能牌'),'no redundant "function card" wording');
+ const popup=html.slice(html.indexOf('data-real-game-drawn'));
+ assert.ok(!popup.includes('card-corner'),'no corner numbers');
+});
+
+test('A dismissed popup leaves no drawn value on the page',()=>{
+ const state_=state({
+  currentActionValue:7,
+  context:context({
+   decision_type:'HandleMainCard',main_card:{source:'DrawPile'},
+   legal_actions:['DiscardDrawPileCard','UsePeek','SingleCardReplace'],
+   replace_targets:[{owner_account_id:me,position:0,face_up:false}]
+  })
+ });
+ const html=realGameMarkup(state_,{showDrawnCard:false});
+ assert.ok(!html.includes('data-real-game-drawn'));
+ assert.ok(!html.includes('>7<'));
+ assert.ok(!html.includes('drawn-card-number'));
+ assert.ok(!html.includes('弃掉并发动'));
+ assert.ok(html.includes('查看这张牌'));
+});
+
+test('A taken discard card uses the same popup without private or ability actions',()=>{
+ const html=realGameMarkup(state({
+  context:context({
+   decision_type:'HandleMainCard',main_card:{source:'DiscardPile',value:11},
+   legal_actions:['SingleCardReplace'],
+   replace_targets:[{owner_account_id:me,position:0,face_up:false}]
+  })
+ }));
+ assert.ok(html.includes('data-real-game-drawn'));
+ assert.ok(html.includes('弃牌堆顶牌'));
+ assert.ok(html.includes('<span class="drawn-card-number">11</span>'));
+ assert.ok(html.includes('<span class="drawn-card-ability">Swap</span>'));
+ assert.ok(!html.includes('realGameUseAbility'),'take-from-discard never triggers an ability');
+ assert.ok(!html.includes('仅你可见'));
+ assert.ok(!html.includes('从弃牌堆取牌不发动功能'));
+ assert.ok(!html.includes('main-card-public'));
+});
+
+test('ChooseAction renders no action panel or bottom bar, and utilities live in the header menu',()=>{
+ const html=realGameMarkup(state());
+ assert.ok(html.includes('data-action="realGameDraw"'),'the draw pile itself is the draw action');
+ assert.ok(html.includes('data-action="realGameTakeDiscard"'),'the discard pile itself is the take action');
+ assert.ok(!html.includes('action-panel'),'the action panel is removed');
+ assert.ok(!html.includes('action-buttons'),'no detached action button row');
+ assert.ok(!html.includes('command-rail'),'nothing renders below the table without a decision');
+ assert.ok(!html.includes('real-table-bottom'),'the bottom utility bar is removed from the play screen');
+ const header=html.slice(html.indexOf('class="game-header"'),html.indexOf('class="table-zone"'));
+ assert.ok(header.includes('data-action="realGameCallCabo"'),'CABO is offered beside the turn clock');
+ assert.ok(header.indexOf('data-real-game-timer')<header.indexOf('data-action="realGameCallCabo"'),
+  'CABO follows the timer in the header');
+ assert.ok(header.includes('class="game-menu"'));
+ assert.ok(header.includes('data-action="realGameRefresh"'));
+ assert.ok(header.includes('data-action="realGameResult"'));
+ assert.ok(header.includes('data-action="realGameBack"'));
+ assert.ok(!header.includes('已连接'),'connection status stays hidden while connected');
+ assert.ok(!html.includes('点击牌桌中央的抽牌堆或弃牌堆取牌。'));
+ assert.ok(!html.includes('右上角的「呼叫 CABO」'));
+ assert.ok(!html.includes('ability-legend'),'the ability legend bar is removed');
+ assert.ok(!html.includes('仅从抽牌堆抽到并弃掉时发动'));
+});
+
+test('A dropped realtime connection surfaces in the header and inside the menu',()=>{
+ const html=realGameMarkup(state({wsConnected:false}));
+ assert.ok(html.includes('class="conn-warning"'),'the header warns only when the socket is down');
+ assert.ok(html.includes('● 未连接'));
+ assert.ok(html.includes('实时连接已断开'));
+});
+
+test('HandleMainCard lives in the seat strip, never in a rail or a detached panel',()=>{
+ const html=realGameMarkup(state({
+  currentActionValue:6,
+  context:context({
+   decision_type:'HandleMainCard',main_card:{source:'DrawPile'},
+   legal_actions:['DiscardDrawPileCard','SingleCardReplace'],
+   replace_targets:[{owner_account_id:me,position:0,face_up:false}]
+  })
+ }));
+ const strip=html.slice(html.indexOf('class="seat-strip"'),html.indexOf('class="self-name"'));
+ assert.ok(strip.includes('查看这张牌'),'the popup can be reopened from the strip');
+ assert.ok(strip.includes('弃掉抽到的牌 · 不发动功能'));
+ assert.ok(!strip.includes('realGameReplaceSelected'),'replace waits for a selected card');
+ assert.ok(strip.includes('当前已选 0 张'));
+ assert.ok(html.includes('class="table-status"')===false,'a plain own turn needs no status line');
+ assert.ok(!html.includes('command-rail'));
+ assert.ok(!html.includes('felt-notice'));
+ assert.ok(!html.includes('real-table-bottom'));
+ assert.ok(!html.includes('action-panel'));
+});
+
+test('Selecting a hand card adds the replace action to the same strip',()=>{
+ const html=realGameMarkup(state({
+  currentActionValue:6,replaceSelection:[0],
+  context:context({
+   decision_type:'HandleMainCard',main_card:{source:'DrawPile'},
+   legal_actions:['DiscardDrawPileCard','SingleCardReplace'],
+   replace_targets:[{owner_account_id:me,position:0,face_up:false}]
+  })
+ }));
+ const strip=html.slice(html.indexOf('class="seat-strip"'),html.indexOf('class="self-name"'));
+ assert.ok(strip.includes('替换选中的 1 张'));
+ assert.ok(strip.includes('data-action="realGameClearSelection"'));
+ assert.ok(strip.includes('已选 1 张'));
+});
+
+test('ChooseAbilityTarget keeps only a hint and escape hatch in the strip',()=>{
+ const html=realGameMarkup(state({
+  context:context({
+   decision_type:'ChooseAbilityTarget',legal_actions:['Spy','EndAbility'],
+   ability_targets:{decision_token:token,ability_type:'Spy',
+    peek_candidates:[],spy_candidates:[{owner_account_id:bob,position:0,face_up:false}],
+    swap_own_candidates:[],swap_other_candidates:[]}
+  }),
+  abilityRemainingSeconds:20
+ }));
+ const strip=html.slice(html.indexOf('class="seat-strip"'),html.indexOf('class="self-name"'));
+ assert.ok(strip.includes('在牌桌上点击要查看的牌'));
+ assert.ok(strip.includes('data-real-game-ability-timer'),'the countdown follows the strip');
+ assert.ok(strip.includes('结束能力'));
+ assert.ok(!strip.includes('确认查看对方这张'),'confirmation belongs to the dialog, not the strip');
+ assert.ok(!html.includes('target-group'),'no duplicated candidate list');
+ assert.ok(!html.includes('choice-button'));
+ assert.ok(!html.includes('command-rail'));
+ assert.ok(!html.includes('felt-notice'));
+});
+
+test('A complete Spy pick opens a confirmation dialog naming only public seats and positions',()=>{
+ const spy={decision_token:token,ability_type:'Spy',peek_candidates:[],
+  spy_candidates:[{owner_account_id:bob,position:0,face_up:false}],
+  swap_own_candidates:[],swap_other_candidates:[]};
+ const sel={type:'Spy',ownerAccountId:bob,position:0};
+ const html=realGameMarkup(state({
+  context:context({decision_type:'ChooseAbilityTarget',legal_actions:['Spy','EndAbility'],ability_targets:spy}),
+  abilitySelection:sel
+ }));
+ assert.ok(html.includes('data-real-game-pick'));
+ assert.ok(html.includes('class="modal pick-modal"'));
+ assert.ok(html.includes('Spy 确认目标'));
+ assert.ok(html.includes('Bob · 第 1 张牌'));
+ assert.ok(html.includes('data-action="realGameConfirmAbility"'));
+ assert.ok(html.includes('data-action="realGameResetPick"'));
+ const dialog=html.slice(html.indexOf('data-real-game-pick'));
+ assert.ok(!dialog.includes('13'),'no card value may appear in the confirmation');
+ assert.ok(!/aria-[a-z]+="[^"]*牌面/.test(dialog));
+ assert.ok(!html.includes('data-real-game-reveal'),'the reveal only follows confirmation');
+});
+
+test('An incomplete pick renders no confirmation dialog',()=>{
+ const swap={decision_token:token,ability_type:'Swap',peek_candidates:[],spy_candidates:[],
+  swap_own_candidates:[{owner_account_id:me,position:0,face_up:false}],
+  swap_other_candidates:[{owner_account_id:bob,position:0,face_up:false}]};
+ const partial=state({
+  context:context({decision_type:'ChooseAbilityTarget',legal_actions:['Swap','EndAbility'],ability_targets:swap}),
+  abilitySelection:{type:'Swap',ownPosition:0,otherOwnerAccountId:null,otherPosition:null}
+ });
+ assert.ok(!realGameMarkup(partial).includes('data-real-game-pick'));
+ assert.ok(abilityPickComplete(swap,{type:'Swap',ownPosition:0,otherOwnerAccountId:bob,otherPosition:1}));
+ assert.ok(!abilityPickComplete(swap,{type:'Swap',ownPosition:0}));
+ assert.ok(!abilityPickComplete(swap,{type:'Peek',position:1}));
+});
+
+test('HandleReplacePlacement asks through a dialog and keeps no rail',()=>{
+ const position=realGameMarkup(state({
+  context:context({
+   decision_type:'HandleReplacePlacement',legal_actions:['CompleteReplacePlacement'],
+   replace_targets:[],replace_placement:{decision_token:token,task:'ChooseNewCardPosition',candidate_positions:[0,1]}
+  })
+ }));
+ const strip=position.slice(position.indexOf('class="seat-strip"'),position.indexOf('class="self-name"'));
+ assert.ok(strip.includes('完成放置'));
+ assert.ok(position.includes('data-real-game-placement'));
+ assert.ok(position.includes('放在第 1 张'));
+ assert.ok(position.includes('data-action="realGamePlacementPosition:1"'));
+ assert.ok(position.includes('稍后决定'));
+ const side=realGameMarkup(state({
+  context:context({
+   decision_type:'HandleReplacePlacement',legal_actions:['CompleteReplacePlacement'],replace_targets:[],
+   replace_placement:{decision_token:token,task:'ChooseMainCardSide',candidate_positions:[],main_card_side:null}
+  })
+ }));
+ assert.ok(side.includes('data-action="realGamePlacementSide:Left"'));
+ assert.ok(side.includes('data-action="realGamePlacementSide:Right"'));
+ assert.ok(!position.includes('command-rail')&&!side.includes('command-rail'));
+});
+
+test('Status lines above the table carry settlement, pending, failure and final-turn info',()=>{
+ const settling=realGameMarkup(state({
+  view:view({phase:'Settling',active_turn:null}),context:null,turnRemainingSeconds:null
+ }));
+ assert.ok(settling.includes('轮次结算中'));
+ const pending=realGameMarkup(state({command:{kind:'draw'}}));
+ assert.ok(pending.includes('正在等待服务器确认操作…'));
+ assert.ok(pending.includes('notice-pending'));
+ const failed=realGameMarkup(state({error:'该操作已不被当前阶段允许。'}));
+ assert.ok(failed.includes('notice-error'));
+ assert.ok(failed.includes('该操作已不被当前阶段允许。'));
+ const unknown=realGameMarkup(state({outcomeUnknown:true,error:'操作结果未知'}));
+ assert.ok(unknown.includes('data-action="realGameRetry"'));
+ const noContext=realGameMarkup(state({context:null}));
+ assert.ok(noContext.includes('正在从服务器获取你的合法操作。'));
+ assert.ok(!settling.includes('command-rail')&&!failed.includes('real-table-bottom'));
+});
+
+test('The initial-peek strip counts views and offers only ending the window',()=>{
+ const initial=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:deadline,
+  players:[
+   {...player(me,'Alice',0,[{position:0,face_up:false},{position:1,face_up:false}]),
+    initial_peek_completed:false,initial_peek_confirmed_positions:[]},
+   player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:false}])
+  ]});
+ const html=realGameMarkup(state({
+  view:initial,context:null,privateCards:new Map([[0,11]]),peekAllowed:true,
+  remainingSeconds:30,turnRemainingSeconds:null,acceptedPositions:new Set([0])
+ }));
+ const strip=html.slice(html.indexOf('class="seat-strip"'),html.indexOf('class="self-name"'));
+ assert.ok(strip.includes('已查看 1 / 2'));
+ assert.ok(strip.includes('data-action="realGameEnd"'));
+ assert.ok(!strip.includes('>11<'),'the strip never repeats a private value');
+ assert.ok(!html.includes('command-rail'));
+ assert.ok(!html.includes('felt-notice'));
 });
 
 test('FinalTurns shows the caller/remaining players and does not offer CABO',()=>{
@@ -149,7 +395,7 @@ test('FinalTurns shows the caller/remaining players and does not offer CABO',()=
  assert.ok(html.includes('data-action="realGameDraw"'));
 });
 
-test('ObserveAbilityReveal renders a private value but no ability target value on the table',()=>{
+test('ObserveAbilityReveal pops the private value as a dialog that can end viewing',()=>{
  const observe=context({
   decision_type:'ObserveAbilityReveal',legal_actions:['EndAbility'],replace_targets:[],
   ability_reveal:{decision_token:token,ability_type:'Spy',
@@ -159,9 +405,30 @@ test('ObserveAbilityReveal renders a private value but no ability target value o
   context:observe,abilityRemainingSeconds:12,
   abilityReveal:{value:6,deadlineMs:Date.parse(deadline)}
  }));
+ assert.ok(html.includes('data-real-game-reveal'));
+ assert.ok(html.includes('role="dialog"'));
  assert.ok(html.includes('Spy 查看结果'));
- assert.ok(html.includes('<strong class="secret-value">6</strong>'));
- assert.ok(!/aria-label="[^"]*Spy 查看结果[^"]*6/.test(html));
+ assert.ok(html.includes('<span class="drawn-card-number">6</span>'));
+ assert.ok(html.includes('Bob · 第 1 张牌'));
+ assert.ok(html.includes('结束查看'));
+ assert.ok(html.includes('data-action="realGameEndAbility"'));
+ assert.ok(html.includes('data-action="realGameViewReveal"'),'the strip can reopen a dismissed reveal');
+ assert.ok(!html.includes('secret-card'));
+ const dialog=html.slice(html.indexOf('data-real-game-reveal'));
+ assert.ok(!/aria-[a-z]+="[^"]*\b6\b/.test(dialog),'private value must not leak into ARIA attributes');
+ assert.ok(!/title="[^"]*\b6\b/.test(dialog),'private value must not leak into title attributes');
+});
+
+test('ObserveAbilityReveal without a loaded value shows a pending dialog, not a fake card',()=>{
+ const observe=context({
+  decision_type:'ObserveAbilityReveal',legal_actions:['EndAbility'],replace_targets:[],
+  ability_reveal:{decision_token:token,ability_type:'Peek',
+   target_owner_account_id:me,target_position:1,ability_deadline_at:deadline}
+ });
+ const html=realGameMarkup(state({context:observe,abilityRemainingSeconds:9,abilityReveal:null}));
+ assert.ok(html.includes('data-real-game-reveal'));
+ assert.ok(html.includes('正在读取私人查看结果'));
+ assert.ok(!html.includes('drawn-card-number'));
 });
 
 test('Completed result uses GameResult only and labels the latest completed round accurately',()=>{
@@ -208,6 +475,49 @@ test('Aborted result has no winner, and Playing result is explicitly incomplete'
  assert.ok(playing.includes('对局仍在进行'));
  assert.ok(playing.includes('尚未结束'));
  assert.ok(playing.includes('返回对局'));
+});
+
+test('Round settlement popup shows the completed round scores and enters the next round',()=>{
+ const playing=result({state:'Playing',completed_at:null,active_round_number:3,
+  winner_account_ids:[]});
+ const html=realGameMarkup(state({
+  view:view(),showResult:true,terminal:false,roundPopup:true,result:playing
+ }));
+ assert.ok(html.includes('轮次结算'));
+ assert.ok(html.includes('第 2 轮结束'));
+ assert.ok(html.includes('本轮得分已结算'));
+ assert.ok(html.includes('进入第 3 轮'));
+ assert.ok(html.includes('class="primary" data-action="realGameCloseResult"'));
+ assert.ok(html.includes('第 2 轮结算'));
+ assert.ok(html.includes('本轮得分'));
+ assert.ok(!html.includes('对局仍在进行'));
+});
+
+test('Round settlement is score rows, not stacked score tables',()=>{
+ const html=realGameMarkup(state({
+  view:view(),showResult:true,terminal:false,roundPopup:true,
+  result:result({state:'Playing',completed_at:null,active_round_number:3,winner_account_ids:[]})
+ }));
+ assert.ok(html.includes('class="score-list"'));
+ assert.ok(html.includes('score-row'));
+ assert.ok(html.includes('手牌和'));
+ assert.ok(html.includes('1: 3'),'final hand stays readable per card');
+ assert.ok(html.includes('CABO 成功'));
+ assert.ok(html.includes('分数重置已使用'));
+ assert.ok(!html.includes('result-table'),'the wide nine-column table is gone');
+ assert.ok(!html.includes('玩家总分'),'cumulative totals are folded into the round rows');
+ assert.ok(html.includes('<details class="result-panel result-history">'));
+ assert.ok(html.includes('历史轮次'));
+ assert.ok(html.includes('共 1 轮'));
+ const noRound=realGameMarkup(state({
+  view:view(),showResult:true,terminal:false,
+  result:result({state:'Playing',completed_at:null,active_round_number:2,winner_account_ids:[],
+   latest_completed_round:null,previous_rounds:[]})
+ }));
+ assert.ok(noRound.includes('玩家总分'),'without a completed round the totals stay visible');
+ assert.ok(noRound.includes('score-list'));
+ assert.ok(!noRound.includes('result-table'));
+ assert.ok(!noRound.includes('result-history'));
 });
 
 test('GameView read failure shows the server error and keeps retry and exit actions',()=>{

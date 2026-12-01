@@ -54,7 +54,7 @@ export function createRealGameState({
   error:'',wsConnected:false,command:null,outcomeUnknown:false,deadlineMs:null,remainingSeconds:null,peekAllowed:false,
   turnDeadlineMs:null,turnRemainingSeconds:null,context:null,currentActionValue:null,abilityReveal:null,
   abilityDeadlineMs:null,abilityRemainingSeconds:null,replaceSelection:[],abilitySelection:null,
-  result:null,resultLoading:false,resultError:'',showResult:false,terminal:false};
+  result:null,resultLoading:false,resultError:'',showResult:false,roundPopup:false,terminal:false};
  let generation=0,socket=null,pollTimer=null,clockTimer=null,reconnectTimer=null,reconnectAttempt=0;
  let queued=false,reading=false,privateRequest=0,actionRequest=0,resultRequest=0,timeoutAttempts=0,offsetMs=0;
  let expectedRoomId=null,endedLocally=false,expired=false,deadlineTimer=null,actionTimer=null,handshakeTimer=null;
@@ -99,7 +99,7 @@ export function createRealGameState({
   state.remainingSeconds=null;state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
   state.context=null;state.currentActionValue=null;state.abilityReveal=null;state.abilityDeadlineMs=null;
   state.abilityRemainingSeconds=null;state.replaceSelection=[];state.abilitySelection=null;
-  state.result=null;state.resultLoading=false;state.resultError='';state.showResult=false;state.terminal=false;
+  state.result=null;state.resultLoading=false;state.resultError='';state.showResult=false;state.roundPopup=false;state.terminal=false;
   queued=false;reading=false;timeoutAttempts=0;reconnectAttempt=0;resultRecheck=false;
   expectedRoomId=null;endedLocally=false;expired=false;highestRevision=-1;pendingDrawValue=null;pendingDrawTurnId=null;
   abortedNotified=false;reconnectSuppressed=false;changeRunning=false;changeQueued=false;forcedCloseFlow=null;
@@ -365,9 +365,10 @@ export function createRealGameState({
   scheduleActionDeadline();
   return true;
  }
- async function loadResult({silent=false,afterChange=false}={}){
+ async function loadResult({silent=false,afterChange=false,roundPopup=false}={}){
   if(!state.gameId)return false;
   const id=state.gameId,token=generation,seq=++resultRequest;
+  if(roundPopup)state.roundPopup=true;
   if(!silent){state.showResult=true;state.resultError='';}
   state.resultLoading=true;emit();
   try{
@@ -383,7 +384,7 @@ export function createRealGameState({
     }else state.showResult=true;
     emit();return false;
    }
-   state.terminal=true;state.showResult=true;state.view=null;state.context=null;state.command=null;
+   state.terminal=true;state.showResult=true;state.roundPopup=false;state.view=null;state.context=null;state.command=null;
    state.outcomeUnknown=false;state.resultError='';state.error='';
    clearPrivate();clearTurnSecrets({invalidate:true});clearActionContext();
    state.turnDeadlineMs=null;state.turnRemainingSeconds=null;state.deadlineMs=null;state.remainingSeconds=null;
@@ -396,7 +397,7 @@ export function createRealGameState({
    state.resultLoading=false;state.resultError=e.message||'无法读取对局结果。';
    if(e.status===401){clearPrivate();onUnauthorized();}
    if(e.status===403||e.status===404||e.code==='GAME_NOT_ACCESSIBLE'){
-    save(null);state.gameId=null;state.result=null;state.showResult=false;state.terminal=false;
+    save(null);state.gameId=null;state.result=null;state.showResult=false;state.roundPopup=false;state.terminal=false;
     state.view=null;clearPrivate();state.error='无法访问该对局结果。';cancelTimers();closeSocket();
    }else state.showResult=true;
    emit();return false;
@@ -417,11 +418,17 @@ export function createRealGameState({
    if(v.state_revision<highestRevision)return false;
    highestRevision=v.state_revision;
    adjustClock(v.server_time,Date.now()-startedAt);
+   // GameView carries no round number, so a completed round is recognized by
+   // the phase moving from active play back to the next round's InitialPeek.
+   const previousPhase=state.view?.phase;
    state.view=v;state.error='';state.loading=false;state.resultError='';
    resultRecheck=false;
-   if(state.terminal){state.terminal=false;state.result=null;state.showResult=false;}
+   if(state.terminal){state.terminal=false;state.result=null;state.showResult=false;state.roundPopup=false;}
    if(v.phase==='InitialPeek'){
-    applyInitialView(v);emit();return true;
+    applyInitialView(v);
+    const roundEnded=previousPhase==='PlayerTurn'||previousPhase==='FinalTurns'||previousPhase==='Settling';
+    if(roundEnded)void loadResult({roundPopup:true});
+    emit();return true;
    }
    applyTurnView(v);
    if(!ACTION_PHASES.includes(v.phase)){
@@ -747,12 +754,13 @@ export function createRealGameState({
   return onReturn();
  }
  function openResult(){
+  state.roundPopup=false;
   if(state.terminal&&state.result){state.showResult=true;emit();return true;}
   return loadResult({});
  }
  function closeResult(){
   if(state.terminal||!state.view)return false;
-  state.showResult=false;state.resultLoading=false;resultRequest++;emit();return true;
+  state.showResult=false;state.roundPopup=false;state.resultLoading=false;resultRequest++;emit();return true;
  }
  function refreshResult(){return loadResult({});}
  return {state,enter,restore,refresh,loadPrivate,peek:position=>runCommand('peek',position),

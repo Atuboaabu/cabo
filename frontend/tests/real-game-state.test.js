@@ -275,3 +275,43 @@ test('Opening a Playing result preserves the GameView and can return to the tabl
  assert.equal(games.state.view.id,game);
  assert.equal(logs.result,1);
 });
+
+test('A round transition opens the settlement popup once and closing enters the table',async()=>{
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(logs.result,0);
+ // The backend settles and starts the next round in one step, so the client
+ // only ever sees the phase move from active play back to InitialPeek.
+ current=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:farDeadline,state_revision:5});
+ assert.equal(await games.refresh(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.result,1);
+ assert.equal(games.state.showResult,true);
+ assert.equal(games.state.roundPopup,true);
+ assert.equal(games.state.result.state,'Playing');
+ assert.equal(games.closeResult(),true);
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(games.state.view.phase,'InitialPeek');
+ // Refreshing within the same InitialPeek must not reopen the popup.
+ current=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:farDeadline,state_revision:6});
+ await games.refresh();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.result,1);
+ assert.equal(games.state.showResult,false);
+});
+
+test('Entering a game already in InitialPeek does not open a settlement popup',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:farDeadline}),
+  result:resultPlaying
+ });
+ await games.enter(game,room);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(logs.result,0);
+});

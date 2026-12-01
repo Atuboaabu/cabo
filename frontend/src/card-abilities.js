@@ -17,10 +17,3 @@ export function cardAbility(value){
  if(value>=11&&value<=12)return SWAP;
  return null;
 }
-export const abilityLegendMarkup='<div class="ability-legend" role="group" aria-label="功能牌说明">'+
- '<span class="ability-legend-title">功能牌</span>'+
- '<span><b>7–8 Peek</b> 查看自己 1 张背面牌</span>'+
- '<span><b>9–10 Spy</b> 查看其他玩家 1 张背面牌</span>'+
- '<span><b>11–12 Swap</b> 与任一玩家交换 1 张牌，正反面保持</span>'+
- '<span class="ability-legend-note">仅从抽牌堆抽到并弃掉时发动；弃牌堆取牌不触发</span>'+
- '</div>';

@@ -30,7 +30,7 @@ async function boot({getCurrentRoom,roomApi={}}={}){
   createGameSocket:()=>({connect(){return true;},close(){}}),
   createRealRoomState,createRealGameState,
   realGameMarkup:()=>'GAME',timeText:()=>'00:00',
-  cardAbility:()=>null,abilityLegendMarkup:()=>'',
+  cardAbility:()=>null,
   setTimeout:()=>1,clearTimeout(){},setInterval(){return 1;},clearInterval(){},
   FormData:class{constructor(){this.fields={};}*[Symbol.iterator](){yield*[];}}
  };
