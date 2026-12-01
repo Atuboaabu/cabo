@@ -253,7 +253,7 @@ class SpyAbilityTargetChoice(BaseModel):
     )
 
     kind: Literal["SpyTarget"] = "SpyTarget"
-    owner_account_id: UUID
+    owner_account_id: Annotated[UUID, Field(strict=False)]
     position: Annotated[int, Field(ge=0)]
 
 class SwapAbilityTargetChoice(BaseModel):
@@ -264,7 +264,7 @@ class SwapAbilityTargetChoice(BaseModel):
 
     kind: Literal["SwapTargets"] = "SwapTargets"
     own_position: Annotated[int, Field(ge=0)]
-    other_owner_account_id: UUID
+    other_owner_account_id: Annotated[UUID, Field(strict=False)]
     other_position: Annotated[int, Field(ge=0)]
 
 AbilityTargetChoice = Annotated[
