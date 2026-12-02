@@ -106,7 +106,8 @@ test('pending restored Room displays no members until server confirms GET',async
  const ui=boot({roomApi:{getRoom:async()=>pending},storedId:id});
  await flush();
  assert.equal(ui.rooms.state.pending,'current');
- assert.match(ui.root.innerHTML,/正在向服务器查询当前账号所在房间/);
+ assert.match(ui.root.innerHTML,/正在进入 CABO…/);
+ assert.doesNotMatch(ui.root.innerHTML,/正在向服务器查询当前账号所在房间/);
  assert.doesNotMatch(ui.root.innerHTML,/Bob/);
  release({...baseRoom,members});
  await flush();

@@ -9,6 +9,9 @@ import { realGameMarkup, timeText, abilityPickComplete } from './real-game-page.
 
 const root=document.querySelector('#app');
 let screen='real-account',notice='';
+// Entry chain (session -> room -> game view) renders one static card the whole
+// time instead of a sequence of per-step status cards.
+let bootStage=null;
 // Hub SSO state: public Account only, never copied into frontend state.
 // 'redirecting' means no valid Hub session; the browser leaves for the hub.
 let realAuthState='checking', realAccount=null, realAuthError='', realBusy=false;
@@ -269,7 +272,7 @@ const realGames=createRealGameState({
 const enterRealGame=(id,roomId)=>{
  if(realAuthState!=='authenticated'||!id)return;
  if(screen==='real-game'&&realGames.state.gameId===id)return;
- notice='';screen='real-game';realRooms.pauseNotifications();
+ notice='';screen='real-game';realRooms.pauseNotifications();bootStage='game';
  drawnCardOpen=false;drawnCardKey=null;revealOpen=false;revealKey=null;
  pickOpen=false;pickKey=null;placementOpen=false;placementKey=null;
  void realGames.enter(id,roomId);render();
@@ -565,7 +568,7 @@ function realAccountPage(){
   realRoomPanel()+'</section>','dashboard-main');
 }
 function realAuthLoading(){
- return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在检查登录状态…</h2><p class="subtitle" role="status">正在通过奥乐星球账号恢复会话。</p><p class="hint">此操作只读取账号状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
+ return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在进入 CABO…</h2><p class="subtitle" role="status">正在验证账号、房间与对局状态，请稍候。</p><p class="hint">此操作只读取账号与对局状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
 }
 function realAuthUnavailable(){
  return shell('<section class="auth-stage"><div class="auth-panel"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>认证服务暂不可用</h2><p class="form-feedback" data-tone="error" role="alert">'+esc(realAuthError||'无法确认当前登录状态，请稍后重试。')+'</p><button type="button" class="primary full" data-action="retryRealAuth">重试连接</button><p class="hint">当前状态未知，并不代表已退出登录；请确认后端服务与网络后重试。</p></div></section>','auth-main');
@@ -576,6 +579,8 @@ function realAuthRedirecting(){
 function render(){
  if(screen!=='real-game')gameConfirm=null;
  if(screen==='real-game'&&realAuthState==='authenticated'){
+  if(realGames.state.view)bootStage=null;
+  else if(bootStage==='game'&&realGames.state.loading){root.innerHTML=realAuthLoading();return;}
   const showDrawnCard=syncDrawnCardUi(realGames.state);
   const showReveal=syncRevealUi(realGames.state);
   const showPick=syncPickUi(realGames.state);
@@ -587,6 +592,7 @@ function render(){
  if(realAuthState==='unavailable'){root.innerHTML=realAuthUnavailable();return;}
  if(realAuthState==='redirecting'){root.innerHTML=realAuthRedirecting();return;}
  screen='real-account';
+ if(bootStage==='room'){root.innerHTML=realAuthLoading();return;}
  if(!realBusy)realRooms.resumeNotifications();
  root.innerHTML=realAccountPage();syncOpenDialog();
 }
@@ -598,7 +604,7 @@ function beginHubLogin(){
 // verified Hub session sends the browser back to the portal to sign in and
 // return to the current CABO URL afterwards.
 async function restoreRealSession({skipRoomRestore=false}={}){
- realAuthState='checking';realRoomConfirmation=null;
+ realAuthState='checking';realRoomConfirmation=null;bootStage='session';
  realRooms.pauseNotifications();realGames.reset({keepLocator:true});realRooms.reset({keepLocator:true});render();
  try{
   const account=await createAuthApi().getMe();
@@ -606,10 +612,10 @@ async function restoreRealSession({skipRoomRestore=false}={}){
    realRooms.reset(); // Account switch must not reuse a previous member's Room View.
   }
   realAccount=account;realAuthState='authenticated';realAuthError='';screen='real-account';
-  if(!skipRoomRestore)await realRooms.restore();
-   if(!skipRoomRestore&&realRooms.state.currentConfirmed&&screen!=='real-game')realGames.reset();
+  if(!skipRoomRestore){bootStage='room';await realRooms.restore();
+   if(realRooms.state.currentConfirmed&&screen!=='real-game')realGames.reset();}
  }catch(error){
-  realAccount=null;
+  realAccount=null;bootStage=null;
   if(error.status===401){
    realAuthState='redirecting';realAuthError='';realRoomConfirmation=null;realRooms.reset();realGames.reset();
   }else{
@@ -617,6 +623,7 @@ async function restoreRealSession({skipRoomRestore=false}={}){
    realAuthError=error.message||'认证服务暂不可用，无法确认当前会话。';
   }
  }
+ if(bootStage==='room'||bootStage==='session')bootStage=null;
  render();
  if(realAuthState==='redirecting')beginHubLogin();
 }
