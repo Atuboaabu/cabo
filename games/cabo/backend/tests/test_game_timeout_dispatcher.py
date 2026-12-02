@@ -6,16 +6,19 @@ from app.worker import game_timeout_dispatcher
 
 def test_dispatch_due_timeouts_notifies_transitioned_games(monkeypatch):
     game_session_id = uuid.uuid4()
-    notified: list[uuid.UUID] = []
+    notified: list[tuple[uuid.UUID, int]] = []
 
     monkeypatch.setattr(
         game_timeout_dispatcher,
         "process_due_timeouts",
-        lambda: [game_session_id],
+        lambda: [(game_session_id, 7)],
     )
 
-    async def fake_notification(target_game_session_id: uuid.UUID):
-        notified.append(target_game_session_id)
+    async def fake_notification(
+        target_game_session_id: uuid.UUID,
+        state_revision: int
+    ):
+        notified.append((target_game_session_id, state_revision))
 
     monkeypatch.setattr(
         game_timeout_dispatcher,
@@ -25,7 +28,7 @@ def test_dispatch_due_timeouts_notifies_transitioned_games(monkeypatch):
 
     asyncio.run(game_timeout_dispatcher.dispatch_due_timeouts())
 
-    assert notified == [game_session_id]
+    assert notified == [(game_session_id, 7)]
 
 
 def test_dispatcher_stops_when_shutdown_requested(monkeypatch):

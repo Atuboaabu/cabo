@@ -60,7 +60,10 @@ async def initial_peek_command(
     )
     
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -183,7 +186,10 @@ async def complete_initial_peek_command(
     )
     
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -210,7 +216,10 @@ async def ready_for_next_round_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -238,7 +247,10 @@ async def single_card_replace_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -266,7 +278,10 @@ async def multi_card_replace_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -295,7 +310,10 @@ async def complete_replace_placement_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -322,7 +340,10 @@ async def discard_draw_pile_card_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -349,7 +370,10 @@ async def call_cabo_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -376,7 +400,10 @@ async def draw_from_drawpile_command(
     )
     
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -404,7 +431,10 @@ async def discard_draw_pile_card_with_ability_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -433,7 +463,10 @@ async def confirm_ability_target_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -461,7 +494,10 @@ async def end_ability_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -489,7 +525,10 @@ async def undo_ability_discard_command(
     )
 
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome
 
@@ -516,6 +555,9 @@ async def take_from_discardpile_command(
     )
     
     if outcome.status == "Accepted" and not outcome.replayed:
-        await notification_game_changed(game_session_id)
+        await notification_game_changed(
+            game_session_id,
+            outcome.state_revision
+        )
 
     return outcome

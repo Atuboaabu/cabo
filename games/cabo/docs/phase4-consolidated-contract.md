@@ -102,6 +102,7 @@
 - Decision Context 仅给当前可信行动者，包括当前合法选项、冻结事实及引用，显式绑定 Game/Round/Turn/Decision 和适用状态基准。View 进展较新不必然意味着 Decision 失效（例如仅连接状态变化），但旧 Decision 身份或截止不能和新 View 拼接。
 - Room Lobby View 向当前有权成员公开成员、Host、Ready、逻辑 Connected/Disconnected；在线通知可携带当前 Lobby epoch、可比较进展、成员及新逻辑连接状态。仅在能证明安全应用时更新本地连接展示，未知缺口/冲突取完整权威 View；不能借通知修改 Ready/Host。
 - Player View、Room View、Decision Context、Command Result、Game Public Event、Lobby 在线通知**各有必需语义版本**。同一 Game 的 Player View / Decision Context / Public Event 必需语义稳定；同一 Lobby 的 Room View 必需语义稳定。未知必需语义不得猜测操作；允许真正可选的兼容扩展。
+- 为减少移动网络下的往返，允许把**同一接收者本人**有权获得的 Decision Context 内嵌在其 Player View 中，授权与内容等同于独立 Decision Context；也允许 Player View、Command Result、Game Public Event 携带同一 Game 内**可比较的状态进展**。进展仅用于丢弃客户端已应用的重复通知或判断是否需要重读；最新 Player View 仍是唯一领域真相，不得由进展推断未授权信息或拼接旧 Decision。
 
 ### 4.2 Game Public Event
 

@@ -257,7 +257,7 @@ def _reset_non_host_ready(
 def _abort_active_game(
     session: Session,
     room: Room
-)->UUID:
+)->tuple[UUID, int]:
     game_session = session.execute(
         select(GameSession).where(
             GameSession.room_id == room.id,
@@ -304,7 +304,7 @@ def _abort_active_game(
     game_session.state = "Aborted"
     game_session.ended_at = now
     game_session.state_revision += 1
-    return game_session.id
+    return game_session.id, game_session.state_revision
 
 def leave_room(
     session: Session,
@@ -390,7 +390,7 @@ def kick_room_member(
     host_user: UserAccount,
     room_id: UUID,
     target_account_id: UUID
-)->UUID | None:
+)->tuple[UUID, int] | None:
     try:
         room = session.execute(
             select(Room).where(
@@ -430,9 +430,9 @@ def kick_room_member(
         if room_member is None:
             raise exceptions.TargetMemberNotExistException()
 
-        game_session_id: UUID | None = None
+        aborted_game: tuple[UUID, int] | None = None
         if room.state == "Playing":
-            game_session_id = _abort_active_game(session, room)
+            aborted_game = _abort_active_game(session, room)
             room.state = "Lobby"
 
         session.execute(
@@ -443,11 +443,11 @@ def kick_room_member(
             )
         )
 
-        if game_session_id is not None:
+        if aborted_game is not None:
             _reset_non_host_ready(session, room)
 
         session.commit()
-        return game_session_id
+        return aborted_game
     except Exception:
         session.rollback()
         raise
@@ -477,8 +477,8 @@ def execute_kick_room_member(
     token: str,
     room_id: UUID,
     target_account_id: UUID,
-)->UUID | None:
-    def operation(session: Session)->UUID | None:
+)->tuple[UUID, int] | None:
+    def operation(session: Session)->tuple[UUID, int] | None:
         user = auth.get_authenticated_account(
             session,
             token
@@ -496,7 +496,7 @@ def disband_room(
     session: Session,
     host_user: UserAccount,
     room_id: UUID,
-)->UUID | None:
+)->tuple[UUID, int] | None:
     try:
         room = session.execute(
             select(Room).where(
@@ -523,14 +523,14 @@ def disband_room(
         if room.host_account_id != host_user.id:
             raise exceptions.RequesterWrongException()
 
-        game_session_id: UUID | None = None
+        aborted_game: tuple[UUID, int] | None = None
         if room.state == "Playing":
-            game_session_id = _abort_active_game(session, room)
+            aborted_game = _abort_active_game(session, room)
 
         _close_room(session, room)
 
         session.commit()
-        return game_session_id
+        return aborted_game
     except Exception:
         session.rollback()
         raise
@@ -538,8 +538,8 @@ def disband_room(
 def execute_disband_room(
     token: str,
     room_id: UUID,
-)->UUID | None:
-    def operation(session: Session)->UUID | None:
+)->tuple[UUID, int] | None:
+    def operation(session: Session)->tuple[UUID, int] | None:
         user = auth.get_authenticated_account(
             session,
             token

@@ -4591,9 +4591,11 @@ def test_process_game_turn_timeout_transitions_due_turn(monkeypatch):
     monkeypatch.setattr(game_timeout_worker, "retry_after_by_game_ids", {})
 
     with game_fixture(deadline_offset=timedelta(seconds=-1)) as fixture:
-        transitioned_ids = game_timeout_worker.process_game_turn_timeout()
+        transitioned = game_timeout_worker.process_game_turn_timeout()
 
-        assert fixture.game_session_id in transitioned_ids
+        assert fixture.game_session_id in [
+            game_session_id for game_session_id, _ in transitioned
+        ]
 
         with Session(engine) as session:
             turns = session.execute(

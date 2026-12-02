@@ -35,6 +35,21 @@ const noStore = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosnif
 // edge caching while still permitting a short browser TTL). HTML stays
 // no-store so a deploy is picked up on the next navigation.
 const assetCache = { 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' };
+// Content-hashed build output never changes under the same URL, so both the
+// browser and the CDN edge may keep it for as long as they like.
+const immutableCache = { 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' };
+// Images and fonts are not fingerprinted yet; a day keeps the edge warm while
+// bounding staleness after a redeploy.
+const mediaCache = { 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' };
+const HASHED_ASSET = /\.[0-9a-f]{8}\.(?:js|css)$/;
+const MEDIA_ASSET = /\.(?:png|jpe?g|webp|svg|ico|woff2?|ttf)$/i;
+
+function cacheHeadersFor(type, relative) {
+  if (type.startsWith('text/html')) return noStore;
+  if (HASHED_ASSET.test(relative)) return immutableCache;
+  if (MEDIA_ASSET.test(relative)) return mediaCache;
+  return assetCache;
+}
 
 function fail(res, code, message) {
   res.writeHead(code, { ...noStore, 'Content-Type': 'application/json; charset=utf-8' });
@@ -144,9 +159,8 @@ async function serveStatic(req, res, root, pathname) {
     if (!(await stat(full)).isFile()) throw Error('Not a file');
     const bytes = await readFile(full);
     const type = mime[extname(full)] || 'application/octet-stream';
-    const cache = type.startsWith('text/html') ? noStore : assetCache;
     res.writeHead(200, {
-      ...cache,
+      ...cacheHeadersFor(type, relative),
       'Content-Type': type
     });
     res.end(req.method === 'HEAD' ? undefined : bytes);

@@ -79,7 +79,7 @@ def test_http_ready_flow_starts_round_and_reports_ready_state(
         with _auth_tokens(fixture, (0, 1)) as tokens:
             intermission_view = _view(fixture, 1)
             assert intermission_view.phase == "RoundIntermission"
-            assert intermission_view.schema_version == 2
+            assert intermission_view.schema_version == 3
             assert intermission_view.ready_deadline_at is not None
             assert all(
                 player.next_round_ready is False

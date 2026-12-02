@@ -562,7 +562,8 @@ def test_host_kick_racing_final_settlement_stays_consistent():
                 assert game_round.state == "Aborted"
                 assert result_count == 0
                 assert kick_status == "ok"
-                assert isinstance(kick_value, uuid.UUID)
+                assert isinstance(kick_value, tuple)
+                assert isinstance(kick_value[0], uuid.UUID)
                 if "settle_deadlock" not in results:
                     rejected_reasons = [
                         outcome.reason

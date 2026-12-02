@@ -23,15 +23,21 @@ async def notification_room_changed(
         )
     
 async def notification_game_changed(
-    game_session_id: UUID
+    game_session_id: UUID,
+    state_revision: int | None = None
 )->None:
+    payload = {
+        "type": "game.changed",
+        "game_session_id": str(game_session_id)
+    }
+    # A comparable revision lets clients drop duplicate hints; the View is
+    # still the only state source.
+    if state_revision is not None:
+        payload["state_revision"] = state_revision
     try:
         await game_manager.broadcast(
             game_session_id,
-            {
-                "type": "game.changed",
-                "game_session_id": str(game_session_id)
-            }
+            payload
         )
     except Exception:
         logger.exception(

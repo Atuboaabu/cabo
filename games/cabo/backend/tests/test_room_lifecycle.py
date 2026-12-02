@@ -305,13 +305,14 @@ def test_playing_kick_aborts_game_and_returns_room_to_lobby():
     ) as fixture:
         with Session(engine) as session:
             host = _get_user(session, fixture, 0)
-            aborted_game_session_id = room_service.kick_room_member(
+            aborted_game = room_service.kick_room_member(
                 session,
                 host,
                 fixture.room_id,
                 fixture.account_by_seat[2],
             )
-        assert aborted_game_session_id == fixture.game_session_id
+        assert aborted_game is not None
+        assert aborted_game[0] == fixture.game_session_id
 
         with Session(engine) as session:
             room = session.get(Room, fixture.room_id)
@@ -394,12 +395,13 @@ def test_playing_disband_aborts_game_and_closes_room():
     ) as fixture:
         with Session(engine) as session:
             host = _get_user(session, fixture, 0)
-            aborted_game_session_id = room_service.disband_room(
+            aborted_game = room_service.disband_room(
                 session,
                 host,
                 fixture.room_id,
             )
-        assert aborted_game_session_id == fixture.game_session_id
+        assert aborted_game is not None
+        assert aborted_game[0] == fixture.game_session_id
 
         with Session(engine) as session:
             room = session.get(Room, fixture.room_id)

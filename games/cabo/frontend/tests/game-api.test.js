@@ -134,6 +134,51 @@ test('GameView accepts the RoundIntermission phase with ready fields',async()=>{
  assert.equal((await v1Api.getGame(game)).schema_version,1);
 });
 
+test('GameView v3 embeds a decision context only for the acting viewer',async()=>{
+ const embedded=gameView({schema_version:3,decision_context:decision()});
+ const {api}=apiFor(embedded);
+ const accepted=await api.getGame(game);
+ assert.equal(accepted.decision_context.turn_id,turn);
+
+ const idle=gameView({schema_version:3,decision_context:null});
+ assert.equal((await apiFor(idle).api.getGame(game)).decision_context,null);
+
+ const waiting=gameView({schema_version:3,decision_context:null,
+  active_turn:{id:turn,turn_number:1,acting_account_id:bob,started_at:now,deadline_at:later}});
+ assert.equal((await apiFor(waiting).api.getGame(game)).decision_context,null,
+  'a non-acting viewer gets no context');
+
+ const missing=gameView({schema_version:3});
+ await assert.rejects(apiFor(missing).api.getGame(game),e=>e.code==='INVALID_RESPONSE',
+  'v3 must state decision_context explicitly');
+
+ const mismatched=gameView({schema_version:3,
+  active_turn:{id:turn,turn_number:1,acting_account_id:bob,started_at:now,deadline_at:later},
+  decision_context:decision()});
+ await assert.rejects(apiFor(mismatched).api.getGame(game),e=>e.code==='INVALID_RESPONSE',
+  'the viewer must be the acting player');
+
+ const malformed=gameView({schema_version:3,decision_context:decision({decision_type:'Unknown'})});
+ await assert.rejects(apiFor(malformed).api.getGame(game),e=>e.code==='INVALID_RESPONSE');
+});
+
+test('Command outcomes may carry a state revision',async()=>{
+ const withRevision={status:'Accepted',replayed:false,reason:null,
+  state_revision:9,draw_pile_result:null};
+ assert.equal((await apiFor(withRevision).api.drawFromDrawPile(game,request)).state_revision,9);
+
+ const negative={...withRevision,state_revision:-1};
+ await assert.rejects(apiFor(negative).api.drawFromDrawPile(game,request),
+  e=>e.code==='INVALID_RESPONSE');
+
+ const wrongType={...withRevision,state_revision:'9'};
+ await assert.rejects(apiFor(wrongType).api.drawFromDrawPile(game,request),
+  e=>e.code==='INVALID_RESPONSE');
+
+ const legacy={status:'Accepted',replayed:false,reason:null,draw_pile_result:null};
+ assert.equal((await apiFor(legacy).api.drawFromDrawPile(game,request)).state_revision,undefined);
+});
+
 test('RoundIntermission views must carry a ready deadline and a settled shape',async()=>{
  const intermission=overrides=>gameView({phase:'RoundIntermission',active_turn:null,
   players:[

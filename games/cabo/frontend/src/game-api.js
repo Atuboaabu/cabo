@@ -51,7 +51,7 @@ function validPublicAbility(a){
 function validGame(v,id){
  return obj(v)&&uuid(v.id)&&v.id.toLowerCase()===id.toLowerCase()&&uuid(v.room_id)&&
   v.state==='Playing'&&oneOf(v.phase,PHASES)&&
-  integer(v.schema_version)&&v.schema_version>=1&&v.schema_version<=2&&
+  integer(v.schema_version)&&v.schema_version>=1&&v.schema_version<=3&&
   (v.schema_version>=2||v.phase!=='RoundIntermission')&&
   uuid(v.viewer_account_id)&&integer(v.state_revision)&&v.state_revision>=0&&
   date(v.server_time)&&listOf(v.players,p=>validPlayer(p,v.schema_version),2,4)&&
@@ -71,7 +71,11 @@ function validGame(v,id){
   (v.active_ability===null||validPublicAbility(v.active_ability))&&
   (v.cabo_caller_account_id===null||uuid(v.cabo_caller_account_id))&&
   listOf(v.final_turns_remaining_account_ids,uuid)&&
-  ((v.phase==='PlayerTurn'||v.phase==='FinalTurns')?validActiveTurn(v.active_turn):v.active_turn===null);
+  ((v.phase==='PlayerTurn'||v.phase==='FinalTurns')?validActiveTurn(v.active_turn):v.active_turn===null)&&
+  (v.schema_version<3?
+   (v.decision_context===undefined||v.decision_context===null||validDecisionContext(v.decision_context,v.id)):
+   (v.decision_context===null||(validDecisionContext(v.decision_context,v.id)&&
+    v.active_turn!==null&&v.active_turn.acting_account_id===v.viewer_account_id)));
 }
 function validPrivate(v,id){
  return obj(v)&&uuid(v.game_session_id)&&v.game_session_id.toLowerCase()===id.toLowerCase()&&
@@ -180,7 +184,8 @@ function validValueResult(v){
 }
 function validOutcome(v,kind){
  if(!obj(v)||!oneOf(v.status,['Accepted','Rejected','NotYetDetermined','IdentityConflict'])||
-    typeof v.replayed!=='boolean'||!(v.reason==null||typeof v.reason==='string'))return false;
+    typeof v.replayed!=='boolean'||!(v.reason==null||typeof v.reason==='string')||
+    !(v.state_revision==null||nonNegative(v.state_revision)))return false;
  if(kind==='peek')return v.peek_result===null||(obj(v.peek_result)&&nonNegative(v.peek_result.position)&&
   v.peek_result.position<=3&&cardValue(v.peek_result.value)&&integer(v.peek_result.remaining_peek_count)&&
   v.peek_result.remaining_peek_count>=0&&v.peek_result.remaining_peek_count<=2&&date(v.peek_result.deadline_at));

@@ -23,7 +23,8 @@ export function createGameSocket({onChanged=()=>{},onOpen=()=>{},onClosed=()=>{}
    if(ws!==sock||gameId!==id)return;
    let data;try{data=JSON.parse(e.data);}catch{return;}
    if(data?.type==='game.changed'&&typeof data.game_session_id==='string'&&
-     data.game_session_id.toLowerCase()===id.toLowerCase())onChanged(id);
+     data.game_session_id.toLowerCase()===id.toLowerCase())
+    onChanged(id,Number.isInteger(data.state_revision)?data.state_revision:null);
   };
   sock.onerror=()=>{};
   sock.onclose=e=>{

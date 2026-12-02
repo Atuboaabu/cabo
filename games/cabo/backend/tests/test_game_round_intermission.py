@@ -461,13 +461,14 @@ def test_kick_during_intermission_aborts_game_without_new_round():
         with Session(engine) as session:
             host = session.get(UserAccount, fixture.account_by_seat[0])
             assert host is not None
-            aborted_game_session_id = room_service.kick_room_member(
+            aborted_game = room_service.kick_room_member(
                 session,
                 host,
                 room_id,
                 fixture.account_by_seat[1],
             )
-        assert aborted_game_session_id == fixture.game_session_id
+        assert aborted_game is not None
+        assert aborted_game[0] == fixture.game_session_id
 
         with Session(engine) as session:
             game_session = session.get(

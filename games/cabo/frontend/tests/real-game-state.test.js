@@ -145,6 +145,61 @@ test('An accepted draw refreshes authority and exposes the card only as a privat
  assert.equal(logs.private,1);
 });
 
+test('An embedded decision context needs no separate context request',async()=>{
+ const {games,logs}=harness({
+  getGame:async()=>view({schema_version:3,state_revision:5,decision_context:context()}),
+  getContext:async()=>{throw Error('context must come from the view');}
+ });
+ assert.equal(await games.enter(game,room),true);
+ assert.equal(games.state.context.decision_type,'ChooseAction');
+ assert.equal(games.state.context.turn_id,turn);
+ assert.equal(logs.context,0);
+});
+
+test('Duplicate game.changed revisions stop refreshing after the first apply',async()=>{
+ const {games,logs,sockets}=harness({
+  getGame:async()=>view({state_revision:5})
+ });
+ await games.enter(game,room);
+ assert.equal(logs.game,1);
+ sockets[0].onChanged(game,5);
+ await new Promise(resolve=>setImmediate(resolve));
+ sockets[0].onChanged(game,5);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.game,1,'revision 5 is already applied');
+ sockets[0].onChanged(game,6);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(logs.game,2,'a newer revision still refreshes');
+});
+
+test('A command response revision already applied by game.changed skips the reread',async()=>{
+ const responses={callCabo:{status:'Accepted',replayed:false,reason:null,state_revision:4}};
+ const {games,logs}=harness({commandResponses:responses});
+ await games.enter(game,room);
+ const readsBefore=logs.game;
+ assert.equal(await games.callCabo(),true);
+ assert.equal(logs.game,readsBefore,'the accepted revision matches the applied view');
+ assert.equal(games.state.command,null);
+});
+
+test('The accepted draw value is reused instead of rereading the private view',async()=>{
+ let currentContext=context();
+ const responses={drawFromDrawPile:{status:'Accepted',replayed:false,reason:null,
+  draw_pile_result:{value:11}}};
+ const {games,logs}=harness({
+  getGame:async()=>view({state_revision:5}),
+  getContext:async()=>currentContext,
+  commandResponses:responses
+ });
+ await games.enter(game,room);
+ currentContext=mainContext;
+ logs.private=0;
+ assert.equal(await games.draw(),true);
+ assert.equal(games.state.context.decision_type,'HandleMainCard');
+ assert.equal(games.state.currentActionValue,11);
+ assert.equal(logs.private,0,'the command response already carried the value');
+});
+
 test('NotYetDetermined keeps the original request for retry and never auto-repeats',async()=>{
  const responses={drawFromDrawPile:{
   status:'NotYetDetermined',replayed:false,reason:null,

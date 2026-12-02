@@ -63,6 +63,7 @@ export function createRealGameState({
  let expectedRoomId=null,endedLocally=false,expired=false,deadlineTimer=null,actionTimer=null,handshakeTimer=null;
  let highestRevision=-1,resultRecheck=false,pendingDrawValue=null,pendingDrawTurnId=null;
  let abortedNotified=false,reconnectSuppressed=false,changeRunning=false,changeQueued=false,forcedCloseFlow=null;
+ let pendingChangeRevision=-1;
  const emit=(options)=>{state.peekAllowed=!!inWindow();onChange(state,options);};
  const save=id=>{try{id?storage?.setItem(KEY,id):storage?.removeItem(KEY);}catch{}};
  const closeSocket=()=>{const currentSocket=socket;socket=null;currentSocket?.close();};
@@ -107,6 +108,7 @@ export function createRealGameState({
   queued=false;reading=false;timeoutAttempts=0;reconnectAttempt=0;resultRecheck=false;
   expectedRoomId=null;endedLocally=false;expired=false;highestRevision=-1;pendingDrawValue=null;pendingDrawTurnId=null;
   abortedNotified=false;reconnectSuppressed=false;changeRunning=false;changeQueued=false;forcedCloseFlow=null;
+  pendingChangeRevision=-1;
   if(!keepLocator){state.gameId=null;save(null);}emit();
  }
  function adjustClock(serverTime,rttMs){
@@ -208,8 +210,11 @@ export function createRealGameState({
  }
  // game.changed is only a hint: refresh() reads the authoritative view and
  // falls back to the GameResult when the game is no longer live.
- async function syncAfterChange(){
+ async function syncAfterChange(revision){
   if(!state.gameId||state.terminal)return;
+  // Events may repeat or arrive out of order; the revision lets a hint be
+  // dropped once a view at the same or a newer revision is applied.
+  if(Number.isInteger(revision))pendingChangeRevision=Math.max(pendingChangeRevision,revision);
   if(changeRunning){changeQueued=true;return;}
   changeRunning=true;
   try{
@@ -217,6 +222,7 @@ export function createRealGameState({
     changeQueued=false;
     const token=generation,id=state.gameId;
     if(!id||!state.view||state.terminal)break;
+    if(pendingChangeRevision>=0&&pendingChangeRevision<=highestRevision)break;
     await refresh();
     if(token!==generation||state.gameId!==id||state.terminal)break;
    }while(changeQueued&&state.gameId&&!state.terminal);
@@ -244,7 +250,7 @@ export function createRealGameState({
   const current=()=>token===generation&&socket===candidate;
   const clearHandshake=()=>{if(handshakeTimer!=null)clearTimeoutFn(handshakeTimer);handshakeTimer=null;};
   const candidate=createSocket({
-   onChanged:changed=>{if(current()&&changed.toLowerCase()===id.toLowerCase()&&!state.terminal)void syncAfterChange();},
+   onChanged:(changed,revision)=>{if(current()&&changed.toLowerCase()===id.toLowerCase()&&!state.terminal)void syncAfterChange(revision);},
    onOpen:opened=>{
     if(!current()||opened.toLowerCase()!==id.toLowerCase())return;
     clearHandshake();state.wsConnected=true;reconnectAttempt=0;emit();void (async()=>{if(await refresh()&&inWindow())void loadPrivate();})();
@@ -365,19 +371,21 @@ function applyTurnView(v){
   if(!ACTION_PHASES.includes(v.phase)||v.active_turn?.acting_account_id!==getAccountId()){
    clearActionContext();return false;
   }
-  let context;
-  try{
-   context=await api.getDecisionContext(id);
-  }catch(e){
-   if(token!==generation||seq!==actionRequest)return false;
-   clearActionContext();
-   if(e.status===401)onUnauthorized();
-   else if(e.status!==403){
-    state.error=e.status===409?'行动状态已变化，请点击同步状态。':e.message||'无法读取行动选项。';
+  let context=v.decision_context;
+  if(!context){
+   try{
+    context=await api.getDecisionContext(id);
+   }catch(e){
+    if(token!==generation||seq!==actionRequest)return false;
+    clearActionContext();
+    if(e.status===401)onUnauthorized();
+    else if(e.status!==403){
+     state.error=e.status===409?'行动状态已变化，请点击同步状态。':e.message||'无法读取行动选项。';
+    }
+    return false;
    }
-   return false;
+   if(token!==generation||seq!==actionRequest||state.gameId!==id||state.terminal)return false;
   }
-  if(token!==generation||seq!==actionRequest||state.gameId!==id||state.terminal)return false;
   if(context.game_session_id.toLowerCase()!==id?.toLowerCase()||context.account_id!==getAccountId()||
      context.turn_id!==v.active_turn?.id){
    clearActionContext();state.error='行动上下文已更新，请同步权威视图。';return false;
@@ -393,9 +401,17 @@ function applyTurnView(v){
   state.abilityRemainingSeconds=state.abilityDeadlineMs==null?null:
    Math.max(0,Math.ceil((state.abilityDeadlineMs-nowServer())/1000));
   if(context.decision_type==='HandleMainCard'&&context.main_card?.source==='DrawPile'){
-   if(pendingDrawValue!==null&&pendingDrawTurnId===context.turn_id)state.currentActionValue=pendingDrawValue;
-   pendingDrawValue=null;pendingDrawTurnId=null;
-   await loadCurrentActionPrivate(context,token,seq);
+   // The accepted draw response already carries the drawn value, so the
+   // private view read is only needed when this client lacks it.
+   if(pendingDrawValue!==null&&pendingDrawTurnId===context.turn_id){
+    const value=pendingDrawValue;
+    pendingDrawValue=null;pendingDrawTurnId=null;
+    if(nowServer()<state.turnDeadlineMs)state.currentActionValue=value;
+    else clearTurnSecrets({invalidate:false});
+   }else{
+    pendingDrawValue=null;pendingDrawTurnId=null;
+    await loadCurrentActionPrivate(context,token,seq);
+   }
   }else{
    pendingDrawValue=null;pendingDrawTurnId=null;
    if(state.currentActionValue!==null)state.currentActionValue=null;
@@ -740,7 +756,10 @@ function applyTurnView(v){
     state.error=out.status==='IdentityConflict'?'请求 ID 与历史操作冲突。':'请求未被服务器接受，请同步状态。';
    }
    const message=state.error;
-   emit();await refresh();
+   const applied=Number.isInteger(out.state_revision);
+   if(applied)highestRevision=Math.max(highestRevision,out.state_revision);
+   const settled=applied&&state.view!==null&&state.view.state_revision>=out.state_revision;
+   emit();if(!settled)await refresh();
    if(token!==generation||state.command!==command)return out.status==='Accepted';
    state.command=null;if(message)state.error=message;emit();
    if(inWindow())void loadPrivate();
@@ -786,7 +805,12 @@ function applyTurnView(v){
     message=rejectionMessage(out.reason);
     state.error=message;
    }
-   emit();await refresh();
+   // The revision the command produced is authoritative; if a game.changed
+   // refresh already applied it, this response adds nothing to read.
+   const applied=Number.isInteger(out.state_revision);
+   if(applied)highestRevision=Math.max(highestRevision,out.state_revision);
+   const settled=applied&&state.view!==null&&state.view.state_revision>=out.state_revision;
+   emit();if(!settled)await refresh();
    if(token!==generation||state.command!==command)return out.status==='Accepted';
    state.command=null;if(message)state.error=message;emit();
    return out.status==='Accepted';

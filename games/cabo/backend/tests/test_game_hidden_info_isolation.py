@@ -381,13 +381,14 @@ def test_kick_during_reveal_aborts_without_leaking():
                 fixture.account_by_seat[0],
             )
             assert host_user is not None
-            aborted_game_session_id = room_service.kick_room_member(
+            aborted_game = room_service.kick_room_member(
                 session,
                 host_user,
                 room_id,
                 fixture.account_by_seat[1],
             )
-        assert aborted_game_session_id == fixture.game_session_id
+        assert aborted_game is not None
+        assert aborted_game[0] == fixture.game_session_id
 
         with Session(engine) as session:
             game_session = session.get(

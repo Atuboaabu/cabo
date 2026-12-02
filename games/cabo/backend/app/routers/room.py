@@ -135,15 +135,20 @@ async def kick_room_member(
     if not token:
         raise exceptions.InvalidCookieException()
 
-    game_session_id = await run_in_threadpool(
+    aborted_game = await run_in_threadpool(
         room.execute_kick_room_member,
         token,
         room_id,
         target_account_id
     )
 
-    if game_session_id is not None:
-        await notification_game_changed(game_session_id)
+    if aborted_game is not None:
+        game_session_id, state_revision = aborted_game
+
+        await notification_game_changed(
+            game_session_id,
+            state_revision
+        )
 
         await game_manager.account_disconnect(
             game_session_id,
@@ -170,14 +175,19 @@ async def disband_room(
     if not token:
         raise exceptions.InvalidCookieException()
 
-    game_session_id = await run_in_threadpool(
+    aborted_game = await run_in_threadpool(
         room.execute_disband_room,
         token,
         room_id
     )
 
-    if game_session_id is not None:
-        await notification_game_changed(game_session_id)
+    if aborted_game is not None:
+        game_session_id, state_revision = aborted_game
+
+        await notification_game_changed(
+            game_session_id,
+            state_revision
+        )
 
         await game_manager.game_disconnect(
             game_session_id

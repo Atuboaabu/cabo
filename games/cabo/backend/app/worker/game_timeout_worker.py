@@ -132,7 +132,7 @@ def find_expired_game_turn_ids(
 
     return list(game_ids)
 
-def process_initial_peek_timeout()->list[UUID]:
+def process_initial_peek_timeout()->list[tuple[UUID, int]]:
     try:
         with Session(engine) as session:
             timeout_game_session_ids = find_expired_initial_game_ids(
@@ -150,7 +150,7 @@ def process_initial_peek_timeout()->list[UUID]:
         )
         return []
 
-    transitioned_game_ids: list[UUID] = []
+    transitioned_game_ids: list[tuple[UUID, int]] = []
     for game_session_id in timeout_game_session_ids:
         if stop_event.is_set():
             break
@@ -168,7 +168,14 @@ def process_initial_peek_timeout()->list[UUID]:
                     continue
                 elif result.status == "Transitioned":
                     retry_after_by_game_ids.pop(game_session_id, None)
-                    transitioned_game_ids.append(game_session_id)
+                    state_revision = session.execute(
+                        select(GameSession.state_revision).where(
+                            GameSession.id == game_session_id
+                        )
+                    ).scalar_one()
+                    transitioned_game_ids.append(
+                        (game_session_id, state_revision)
+                    )
                     logger.info(
                         "game %s expire initial peek transition success", game_session_id
                     )
@@ -185,7 +192,7 @@ def process_initial_peek_timeout()->list[UUID]:
 
     return transitioned_game_ids
 
-def process_round_intermission_timeout()->list[UUID]:
+def process_round_intermission_timeout()->list[tuple[UUID, int]]:
     try:
         with Session(engine) as session:
             timeout_game_session_ids = find_expired_round_intermission_ids(
@@ -203,7 +210,7 @@ def process_round_intermission_timeout()->list[UUID]:
         )
         return []
 
-    transitioned_game_ids: list[UUID] = []
+    transitioned_game_ids: list[tuple[UUID, int]] = []
     for game_session_id in timeout_game_session_ids:
         if stop_event.is_set():
             break
@@ -217,7 +224,14 @@ def process_round_intermission_timeout()->list[UUID]:
 
                 if result.status == "Transitioned":
                     retry_after_by_game_ids.pop(game_session_id, None)
-                    transitioned_game_ids.append(game_session_id)
+                    state_revision = session.execute(
+                        select(GameSession.state_revision).where(
+                            GameSession.id == game_session_id
+                        )
+                    ).scalar_one()
+                    transitioned_game_ids.append(
+                        (game_session_id, state_revision)
+                    )
                     logger.info(
                         "game %s expire round intermission transition success",
                         game_session_id
@@ -235,7 +249,7 @@ def process_round_intermission_timeout()->list[UUID]:
 
     return transitioned_game_ids
 
-def process_game_turn_timeout()->list[UUID]:
+def process_game_turn_timeout()->list[tuple[UUID, int]]:
     try:
         with Session(engine) as session:
             timeout_game_session_ids = find_expired_game_turn_ids(
@@ -253,7 +267,7 @@ def process_game_turn_timeout()->list[UUID]:
         )
         return []
 
-    transitioned_game_ids: list[UUID] = []
+    transitioned_game_ids: list[tuple[UUID, int]] = []
     for game_session_id in timeout_game_session_ids:
         if stop_event.is_set():
             break
@@ -267,7 +281,14 @@ def process_game_turn_timeout()->list[UUID]:
 
                 if result.status == "Transitioned":
                     retry_after_by_game_ids.pop(game_session_id, None)
-                    transitioned_game_ids.append(game_session_id)
+                    state_revision = session.execute(
+                        select(GameSession.state_revision).where(
+                            GameSession.id == game_session_id
+                        )
+                    ).scalar_one()
+                    transitioned_game_ids.append(
+                        (game_session_id, state_revision)
+                    )
                     logger.info(
                         "game %s expire turn transition success", game_session_id
                     )
@@ -284,7 +305,7 @@ def process_game_turn_timeout()->list[UUID]:
 
     return transitioned_game_ids
 
-def process_due_timeouts()->list[UUID]:
+def process_due_timeouts()->list[tuple[UUID, int]]:
     clear_retry_after_games()
     return (
         process_initial_peek_timeout() +

@@ -82,27 +82,6 @@ class PublicAbilityView(BaseModel):
     target_owner_account_id: UUID
     target_position: Annotated[int, Field(ge=0)]
 
-class GameView(BaseModel):
-    id: UUID
-    room_id: UUID
-    state: str
-    phase: str
-    viewer_account_id: UUID
-    players: list[GamePlayerView]
-    draw_pile: DrawPileView
-    discard_pile: DiscardPileView
-    active_turn: ActiveTurnView | None
-    active_ability: PublicAbilityView | None = None
-    cabo_caller_account_id: UUID | None = None
-    final_turns_remaining_account_ids: list[UUID] = Field(
-        default_factory=list
-    )
-    initial_peek_deadline_at: datetime | None
-    ready_deadline_at: datetime | None = None
-    server_time: datetime
-    schema_version: int = Field(ge=1)
-    state_revision: int = Field(ge=0)
-
 class InitialPeekCardView(BaseModel):
     position: int = Field(ge=0, le=3)
     value: int = Field(ge=0, le=13)
@@ -211,6 +190,30 @@ class DecisionContextView(BaseModel):
     server_time: datetime
     state_revision: int = Field(ge=0)
     schema_version: int = Field(default=1, ge=1)
+
+class GameView(BaseModel):
+    id: UUID
+    room_id: UUID
+    state: str
+    phase: str
+    viewer_account_id: UUID
+    players: list[GamePlayerView]
+    draw_pile: DrawPileView
+    discard_pile: DiscardPileView
+    active_turn: ActiveTurnView | None
+    active_ability: PublicAbilityView | None = None
+    cabo_caller_account_id: UUID | None = None
+    final_turns_remaining_account_ids: list[UUID] = Field(
+        default_factory=list
+    )
+    initial_peek_deadline_at: datetime | None
+    ready_deadline_at: datetime | None = None
+    server_time: datetime
+    schema_version: int = Field(ge=1)
+    state_revision: int = Field(ge=0)
+    # Same shape and authorization as GET /decision-context; embedded only for
+    # the acting viewer so a turn update needs no extra round trip.
+    decision_context: DecisionContextView | None = None
 
 class AbilityRevealView(BaseModel):
     game_session_id: UUID

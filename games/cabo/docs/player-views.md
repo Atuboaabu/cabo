@@ -84,6 +84,8 @@ Public Event 不提供可无限回溯的完整操作日志。已完成但错过�
 
 服务器依据 Turn 当前权威状态、抽牌来源、已提交步骤、剩余时间及牌列现状，提供**当前合法操作和目标位置集合**，以及所剩任务与不可修改的已确认选择。它是操作辅助/授权信息，不是抽牌秘密数字或 Peek/Spy 秘密数字的来源。
 
+该上下文可按同一授权内嵌在行动者本人的 Player View 中，以减少一次独立请求；内嵌不改变接收者范围，其他玩家视图不出现任何人的 Decision Context。
+
 普通玩家不直接接收其他人内部 Turn 状态名称，例如 AwaitingCardDecision、AwaitingPlacement、AwaitingAbilityTarget、AwaitingRevealConfirmation。公开 Turn 进度只显示行动者、整体截止、已经成立的合法公开动作与正式结果。
 
 ### 5.2 目标引用与重新验证（PV-14、PV-15）

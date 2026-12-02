@@ -14,100 +14,56 @@ class InitialPeekCommandPayload(BaseModel):
 
     position: int = Field(ge=0, le=3)
 
-class InitialPeekCommandOutcome(BaseModel):
+class CommandOutcome(BaseModel):
     status: Literal[
         "Accepted",
         "Rejected",
         "NotYetDetermined",
         "IdentityConflict"
     ]
-
     replayed: bool
     reason: str | None = None
+    state_revision: int | None = None
+
+class InitialPeekCommandOutcome(CommandOutcome):
     peek_result: InitialPeekResult | None = None
 
 class InitialPeekCommandRequest(BaseModel):
     request_id: UUID
     position: int = Field(ge=0, le=3)
 
-class InitialPeekCompleteCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class InitialPeekCompleteCommandOutcome(CommandOutcome):
     complete_result: InitialPeekCompleteResult | None = None
 
 class InitialPeekCompleteCommandRequest(BaseModel):
     request_id: UUID
 
-class ReadyForNextRoundCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class ReadyForNextRoundCommandOutcome(CommandOutcome):
     ready_result: ReadyForNextRoundResult | None = None
 
 class ReadyForNextRoundCommandRequest(BaseModel):
     request_id: UUID
 
-class DrawPilePrivateViewCommandOutCome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class DrawPilePrivateViewCommandOutCome(CommandOutcome):
     draw_pile_result: DrawPilePrivateView | None = None
 
 class DrawPilePrivateViewCommandRequest(BaseModel):
     request_id: UUID
 
-class TakeFromDiscardPileCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class TakeFromDiscardPileCommandOutcome(CommandOutcome):
     discard_pile_result: TakeFromDiscardPileResult | None = None
 
 class TakeFromDiscardPileCommandRequest(BaseModel):
     request_id: UUID
 
-class CallCaboCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class CallCaboCommandOutcome(CommandOutcome):
+    pass
 
 class CallCaboCommandRequest(BaseModel):
     request_id: UUID
 
-class SingleCardReplaceCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class SingleCardReplaceCommandOutcome(CommandOutcome):
+    pass
 
 class SingleCardReplaceCommandRequest(BaseModel):
     request_id: UUID
@@ -121,15 +77,8 @@ class SingleCardReplaceCommandPayload(BaseModel):
 
     position: int = Field(ge=0)
 
-class DiscardDrawPileCardCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class DiscardDrawPileCardCommandOutcome(CommandOutcome):
+    pass
 
 class DiscardDrawPileCardCommandRequest(BaseModel):
     request_id: UUID
@@ -151,15 +100,8 @@ class MultiCardReplaceCommandPayload(BaseModel):
             raise ValueError("Replace target positions must be distinct")
         return self
 
-class MultiCardReplaceCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class MultiCardReplaceCommandOutcome(CommandOutcome):
+    pass
 
 class MultiCardReplaceCommandRequest(BaseModel):
     request_id: UUID
@@ -215,15 +157,8 @@ class CompleteReplacePlacementCommandPayload(BaseModel):
     decision_token: UUID
     choice: ReplacePlacementChoice
 
-class CompleteReplacePlacementCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class CompleteReplacePlacementCommandOutcome(CommandOutcome):
+    pass
 
 class CompleteReplacePlacementCommandRequest(BaseModel):
     request_id: UUID
@@ -238,15 +173,8 @@ class DiscardDrawPileCardWithAbilityCommandPayload(BaseModel):
 
     ability: Literal["Peek", "Spy", "Swap"]
 
-class DiscardDrawPileCardWithAbilityCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class DiscardDrawPileCardWithAbilityCommandOutcome(CommandOutcome):
+    pass
 
 class DiscardDrawPileCardWithAbilityCommandRequest(BaseModel):
     request_id: UUID
@@ -298,15 +226,8 @@ class ConfirmAbilityTargetCommandPayload(BaseModel):
     decision_token: UUID
     target: AbilityTargetChoice
 
-class ConfirmAbilityTargetCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class ConfirmAbilityTargetCommandOutcome(CommandOutcome):
+    pass
 
 class ConfirmAbilityTargetCommandRequest(BaseModel):
     request_id: UUID
@@ -321,15 +242,8 @@ class EndAbilityCommandPayload(BaseModel):
 
     decision_token: UUID
 
-class EndAbilityCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class EndAbilityCommandOutcome(CommandOutcome):
+    pass
 
 class EndAbilityCommandRequest(BaseModel):
     request_id: UUID
@@ -343,15 +257,8 @@ class UndoAbilityDiscardCommandPayload(BaseModel):
 
     decision_token: UUID
 
-class UndoAbilityDiscardCommandOutcome(BaseModel):
-    status: Literal[
-        "Accepted",
-        "Rejected",
-        "NotYetDetermined",
-        "IdentityConflict"
-    ]
-    replayed: bool
-    reason: str | None = None
+class UndoAbilityDiscardCommandOutcome(CommandOutcome):
+    pass
 
 class UndoAbilityDiscardCommandRequest(BaseModel):
     request_id: UUID

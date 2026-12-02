@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from datetime import datetime, timezone
 
-from app.models import GameCommandRequest, UserAccount, GamePlayer
+from app.models import (GameCommandRequest, UserAccount, GamePlayer,
+                        GameSession)
 from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          InitialPeekCommandOutcome, InitialPeekCompleteCommandOutcome,
                          ReadyForNextRoundCommandOutcome,
@@ -299,6 +300,18 @@ def initial_peek_command(
         session.rollback()
         raise
 
+def _attach_state_revision(
+    session: Session,
+    game_session_id: UUID,
+    outcome
+):
+    outcome.state_revision = session.execute(
+        select(GameSession.state_revision).where(
+            GameSession.id == game_session_id
+        )
+    ).scalar_one_or_none()
+    return outcome
+
 def execute_initial_peek_command(
     token: str,
     game_session_id: UUID,
@@ -311,12 +324,17 @@ def execute_initial_peek_command(
             token
         )
 
-        return initial_peek_command(
+        outcome = initial_peek_command(
             session,
             game_session_id,
             user,
             request_id,
             position
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def complete_initial_peek_command(
@@ -436,11 +454,16 @@ def execute_complete_initial_peek_command(
             token
         )
 
-        return complete_initial_peek_command(
+        outcome = complete_initial_peek_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def ready_for_next_round_command(
@@ -553,11 +576,16 @@ def execute_ready_for_next_round_command(
             token
         )
 
-        return ready_for_next_round_command(
+        outcome = ready_for_next_round_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def draw_from_drawpile_command(
@@ -668,11 +696,16 @@ def execute_draw_from_drawpile_command(
             token
         )
 
-        return draw_from_drawpile_command(
+        outcome = draw_from_drawpile_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def take_from_discardpile_command(
@@ -783,11 +816,16 @@ def execute_take_from_discardpile_command(
             token
         )
 
-        return take_from_discardpile_command(
+        outcome = take_from_discardpile_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def discard_draw_pile_card_command(
@@ -912,11 +950,16 @@ def execute_discard_draw_pile_card_command(
             token
         )
 
-        return discard_draw_pile_card_command(
+        outcome = discard_draw_pile_card_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def call_cabo_command(
@@ -1041,11 +1084,16 @@ def execute_call_cabo_command(
             token
         )
 
-        return call_cabo_command(
+        outcome = call_cabo_command(
             session,
             user,
             game_session_id,
             request_id
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def single_card_replace_command(
@@ -1172,12 +1220,17 @@ def execute_single_card_replace_command(
             token
         )
 
-        return single_card_replace_command(
+        outcome = single_card_replace_command(
             session,
             user,
             game_session_id,
             request_id,
             position
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def multi_card_replace_command(
@@ -1306,12 +1359,17 @@ def execute_multi_card_replace_command(
             token
         )
 
-        return multi_card_replace_command(
+        outcome = multi_card_replace_command(
             session,
             user,
             game_session_id,
             request_id,
             positions
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def complete_replace_placement_command(
@@ -1446,13 +1504,18 @@ def execute_complete_replace_placement_command(
             token
         )
 
-        return complete_replace_placement_command(
+        outcome = complete_replace_placement_command(
             session,
             user,
             game_session_id,
             request_id,
             decision_token,
             choice
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def discard_draw_pile_card_with_ability_command(
@@ -1565,12 +1628,17 @@ def execute_discard_draw_pile_card_with_ability_command(
             token
         )
 
-        return discard_draw_pile_card_with_ability_command(
+        outcome = discard_draw_pile_card_with_ability_command(
             session,
             game_session_id,
             user,
             request_id,
             ability
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def confirm_ability_target_command(
@@ -1704,13 +1772,18 @@ def execute_confirm_ability_target_command(
             token
         )
 
-        return confirm_ability_target_command(
+        outcome = confirm_ability_target_command(
             session,
             game_session_id,
             user,
             request_id,
             decision_token,
             target
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def end_ability_command(
@@ -1837,12 +1910,17 @@ def execute_end_ability_command(
             token
         )
 
-        return end_ability_command(
+        outcome = end_ability_command(
             session,
             game_session_id,
             user,
             request_id,
             decision_token
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )
 
 def undo_ability_discard_command(
@@ -1955,10 +2033,15 @@ def execute_undo_ability_discard_command(
             token
         )
 
-        return undo_ability_discard_command(
+        outcome = undo_ability_discard_command(
             session,
             game_session_id,
             user,
             request_id,
             decision_token
+        )
+        return _attach_state_revision(
+            session,
+            game_session_id,
+            outcome
         )

@@ -1103,6 +1103,25 @@ def get_game_view(
         else:
             raise exceptions.InvalidGameStateException()
 
+        decision_context_view: DecisionContextView | None = None
+        if (game_round.state in GAMEPLAY_ROUND_STATES
+            and game_turn is not None
+            and game_turn.game_player_id == viewer.id):
+            # Same authorization and binding rules as GET /decision-context;
+            # an inconsistent decision state leaves this None so the view
+            # stays readable and the actor can still fetch the context.
+            try:
+                decision_context_view = _build_decision_context(
+                    session,
+                    game_session,
+                    viewer,
+                    game_round
+                )
+            except (exceptions.InvalidGameStateException,
+                    exceptions.GameTurnTimeoutException,
+                    exceptions.AbilityWindowExpiredException):
+                decision_context_view = None
+
         game_view = GameView(
             id=game_session.id,
             room_id=game_session.room_id,
@@ -1129,8 +1148,9 @@ def get_game_view(
                 else None
             ),
             server_time=datetime.now(timezone.utc),
-            schema_version=2,
-            state_revision=game_session.state_revision
+            schema_version=3,
+            state_revision=game_session.state_revision,
+            decision_context=decision_context_view
         )
 
         session.commit()
@@ -2978,307 +2998,11 @@ def get_decision_context(
         if game_turn.game_player_id != game_player.id:
             raise exceptions.RequesterWrongException()
 
-        hand_cards = session.execute(
-            select(GameCard).where(
-                GameCard.game_session_id == game_session.id,
-                GameCard.game_round_id == game_round.id,
-                GameCard.owner_game_player_id == game_player.id,
-                GameCard.location == "Hand"
-            ).order_by(
-                GameCard.position
-            )
-        ).scalars().all()
-        if not hand_cards:
-            raise exceptions.InvalidGameStateException()
-
-        main_card_view = None
-        replace_targets: list[DecisionTargetView] = []
-        replace_placement: ReplacePlacementView | None = None
-        ability_targets: AbilityTargetContextView | None = None
-        ability_reveal: AbilityRevealContextView | None = None
-
-        if game_turn.state == "AwaitingAction":
-            legal_actions: list[str] = []
-
-            draw_pile_card_count = session.execute(
-                select(func.count()).select_from(GameCard).where(
-                    GameCard.game_session_id == game_session.id,
-                    GameCard.game_round_id == game_round.id,
-                    GameCard.location == "DrawPile"
-                )
-            ).scalar_one()
-            if draw_pile_card_count > 0:
-                legal_actions.append("DrawFromDrawPile")
-
-            discard_pile_card_count = session.execute(
-                select(func.count()).select_from(GameCard).where(
-                    GameCard.game_session_id == game_session.id,
-                    GameCard.game_round_id == game_round.id,
-                    GameCard.location == "DiscardPile"
-                )
-            ).scalar_one()
-            if discard_pile_card_count > 0:
-                legal_actions.append("TakeFromDiscardPile")
-
-            if game_round.state == "Playing":
-                legal_actions.append("CallCabo")
-
-            if not legal_actions:
-                raise exceptions.InvalidGameStateException()
-
-            decision_type = "ChooseAction"
-
-        elif game_turn.state == "AwaitingCardDecision":
-            if (game_turn.main_card_source is None or
-                game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
-                raise exceptions.InvalidGameStateException()
-
-            main_card = _get_pending_main_card(
-                session,
-                game_session,
-                game_round,
-                game_turn
-            )
-
-            if game_turn.main_card_source == "DrawPile":
-                legal_actions = [
-                    "DiscardDrawPileCard",
-                    "SingleCardReplace",
-                ]
-                if len(hand_cards) >= 2:
-                    legal_actions.append("MultiCardReplace")
-
-                ability_type = ABILITY_BY_CARD_VALUE.get(main_card.value)
-                if ability_type is not None:
-                    hand_cards_with_players = _get_hand_cards_with_players(
-                        session,
-                        game_session,
-                        game_round
-                    )
-                    if _has_legal_ability_target(
-                        hand_cards_with_players,
-                        game_player.id,
-                        ability_type
-                    ):
-                        legal_actions.append(f"Use{ability_type}")
-
-                main_card_view = DrawPileMainCardDecisionView()
-            else:
-                legal_actions = ["SingleCardReplace"]
-                if len(hand_cards) >= 2:
-                    legal_actions.append("MultiCardReplace")
-                main_card_view = DiscardPileMainCardDecisionView(
-                    value=main_card.value
-                )
-
-            replace_targets = [
-                DecisionTargetView(
-                    owner_account_id=game_player.account_id,
-                    position=game_card.position,
-                    face_up=game_card.face_up
-                )
-                for game_card in hand_cards
-            ]
-            decision_type = "HandleMainCard"
-
-        elif game_turn.state == "AwaitingAbilityTarget":
-            ability = _get_active_game_turn_ability(session, game_turn.id)
-            if (ability is None or
-                ability.game_session_id != game_session.id or
-                ability.game_round_id != game_round.id or
-                ability.confirmed_at is not None or
-                ability.target_card_id is not None):
-                raise exceptions.InvalidGameStateException()
-            if ability.ability_deadline_at <= now:
-                raise exceptions.AbilityWindowExpiredException()
-
-            hand_cards_with_players = _get_hand_cards_with_players(
-                session,
-                game_session,
-                game_round
-            )
-            (
-                peek_candidates,
-                spy_candidates,
-                swap_own_candidates,
-                swap_other_candidates
-            ) = _build_ability_target_views(
-                hand_cards_with_players,
-                game_player.id
-            )
-            ability_targets = AbilityTargetContextView(
-                decision_token=ability.decision_token,
-                ability_type=ability.ability_type,
-                ability_deadline_at=ability.ability_deadline_at,
-                peek_candidates=peek_candidates,
-                spy_candidates=spy_candidates,
-                swap_own_candidates=swap_own_candidates,
-                swap_other_candidates=swap_other_candidates
-            )
-
-            if ability.ability_type == "Peek":
-                legal_actions = ["ConfirmPeekTarget", "EndAbility"]
-                if _can_undo_ability_discard(
-                    session,
-                    game_session,
-                    game_round,
-                    game_turn,
-                    ability,
-                    now
-                ):
-                    legal_actions.append("UndoAbilityDiscard")
-            elif ability.ability_type == "Spy":
-                legal_actions = ["ConfirmSpyTarget", "EndAbility"]
-                if _can_undo_ability_discard(
-                    session,
-                    game_session,
-                    game_round,
-                    game_turn,
-                    ability,
-                    now
-                ):
-                    legal_actions.append("UndoAbilityDiscard")
-            elif ability.ability_type == "Swap":
-                legal_actions = ["ConfirmSwapTargets", "EndAbility"]
-            else:
-                raise exceptions.InvalidGameStateException()
-
-            decision_type = "ChooseAbilityTarget"
-
-        elif game_turn.state == "AwaitingRevealConfirmation":
-            ability = _get_active_game_turn_ability(session, game_turn.id)
-            if (ability is None or
-                ability.game_session_id != game_session.id or
-                ability.game_round_id != game_round.id or
-                ability.ability_type not in ("Peek", "Spy") or
-                ability.confirmed_at is None or
-                ability.target_card_id is None):
-                raise exceptions.InvalidGameStateException()
-            if ability.ability_deadline_at <= now:
-                raise exceptions.AbilityWindowExpiredException()
-
-            target_row = session.execute(
-                select(GameCard, GamePlayer).join(
-                    GamePlayer,
-                    GameCard.owner_game_player_id == GamePlayer.id
-                ).where(
-                    GameCard.id == ability.target_card_id,
-                    GameCard.game_session_id == game_session.id,
-                    GameCard.game_round_id == game_round.id,
-                    GameCard.location == "Hand",
-                    GamePlayer.game_session_id == game_session.id
-                )
-            ).one_or_none()
-            if target_row is None:
-                raise exceptions.InvalidGameStateException()
-            target_card, target_owner = target_row
-
-            ability_reveal = AbilityRevealContextView(
-                decision_token=ability.decision_token,
-                ability_type=ability.ability_type,
-                target_owner_account_id=target_owner.account_id,
-                target_position=target_card.position,
-                ability_deadline_at=ability.ability_deadline_at
-            )
-            legal_actions = ["EndAbility"]
-            decision_type = "ObserveAbilityReveal"
-
-        elif game_turn.state == "AwaitingPlacement":
-            if (game_turn.main_card_source is None or
-                game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
-                raise exceptions.InvalidGameStateException()
-
-            main_card = _get_pending_main_card(
-                session,
-                game_session,
-                game_round,
-                game_turn
-            )
-            replace = _get_game_turn_replace(session, game_turn.id)
-            if (replace is None or
-                replace.game_session_id != game_session.id or
-                replace.game_round_id != game_round.id or
-                replace.committed_at is not None):
-                raise exceptions.InvalidGameStateException()
-
-            selected_cards = _load_selected_replace_cards(
-                session,
-                game_session,
-                game_round,
-                game_player,
-                replace
-            )
-            replace_targets = [
-                DecisionTargetView(
-                    owner_account_id=game_player.account_id,
-                    position=game_card.position,
-                    face_up=game_card.face_up
-                )
-                for game_card in selected_cards
-            ]
-
-            if game_turn.main_card_source == "DrawPile":
-                main_card_view = DrawPileMainCardDecisionView()
-            else:
-                main_card_view = DiscardPileMainCardDecisionView(
-                    value=main_card.value
-                )
-
-            if replace.outcome == "Success":
-                if replace.new_card_position is not None:
-                    raise exceptions.InvalidGameStateException()
-
-                legal_actions = ["ChooseNewCardPosition"]
-                replace_placement = ReplacePlacementView(
-                    decision_token=replace.decision_token,
-                    task="ChooseNewCardPosition",
-                    candidate_positions=[
-                        game_card.position
-                        for game_card in selected_cards
-                    ],
-                )
-            elif replace.outcome == "Mismatch":
-                if replace.main_card_side is None:
-                    legal_actions = ["ChooseMainCardSide"]
-                    replace_placement = ReplacePlacementView(
-                        decision_token=replace.decision_token,
-                        task="ChooseMainCardSide",
-                    )
-                elif (len(selected_cards) >= 3 and
-                      replace.penalty_card_id is not None and
-                      replace.penalty_card_side is None):
-                    legal_actions = ["ChoosePenaltyCardSide"]
-                    replace_placement = ReplacePlacementView(
-                        decision_token=replace.decision_token,
-                        task="ChoosePenaltyCardSide",
-                        main_card_side=replace.main_card_side,
-                    )
-                else:
-                    raise exceptions.InvalidGameStateException()
-            else:
-                raise exceptions.InvalidGameStateException()
-
-            decision_type = "HandleReplacePlacement"
-
-        else:
-            raise exceptions.InvalidGameStateException()
-
-        result = DecisionContextView(
-            game_session_id=game_session.id,
-            round_number=game_round.round_number,
-            turn_id=game_turn.id,
-            turn_number=game_turn.turn_number,
-            account_id=game_player.account_id,
-            decision_type=decision_type,
-            main_card=main_card_view,
-            legal_actions=legal_actions,
-            replace_targets=replace_targets,
-            replace_placement=replace_placement,
-            ability_targets=ability_targets,
-            ability_reveal=ability_reveal,
-            deadline_at=game_turn.deadline_at,
-            server_time=now,
-            state_revision=game_session.state_revision,
+        result = _build_decision_context(
+            session,
+            game_session,
+            game_player,
+            game_round
         )
 
         session.commit()
@@ -3286,6 +3010,328 @@ def get_decision_context(
     except Exception:
         session.rollback()
         raise
+
+def _build_decision_context(
+    session: Session,
+    game_session: GameSession,
+    game_player: GamePlayer,
+    game_round: GameRound,
+)->DecisionContextView:
+    game_turn = _get_active_game_turn(
+        session,
+        game_session.id,
+        game_round.id
+    )
+    if game_turn is None:
+        raise exceptions.InvalidGameStateException()
+
+    now = datetime.now(timezone.utc)
+    if game_turn.deadline_at <= now:
+        raise exceptions.GameTurnTimeoutException()
+
+    hand_cards = session.execute(
+        select(GameCard).where(
+            GameCard.game_session_id == game_session.id,
+            GameCard.game_round_id == game_round.id,
+            GameCard.owner_game_player_id == game_player.id,
+            GameCard.location == "Hand"
+        ).order_by(
+            GameCard.position
+        )
+    ).scalars().all()
+    if not hand_cards:
+        raise exceptions.InvalidGameStateException()
+
+    main_card_view = None
+    replace_targets: list[DecisionTargetView] = []
+    replace_placement: ReplacePlacementView | None = None
+    ability_targets: AbilityTargetContextView | None = None
+    ability_reveal: AbilityRevealContextView | None = None
+
+    if game_turn.state == "AwaitingAction":
+        legal_actions: list[str] = []
+
+        draw_pile_card_count = session.execute(
+            select(func.count()).select_from(GameCard).where(
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.location == "DrawPile"
+            )
+        ).scalar_one()
+        if draw_pile_card_count > 0:
+            legal_actions.append("DrawFromDrawPile")
+
+        discard_pile_card_count = session.execute(
+            select(func.count()).select_from(GameCard).where(
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.location == "DiscardPile"
+            )
+        ).scalar_one()
+        if discard_pile_card_count > 0:
+            legal_actions.append("TakeFromDiscardPile")
+
+        if game_round.state == "Playing":
+            legal_actions.append("CallCabo")
+
+        if not legal_actions:
+            raise exceptions.InvalidGameStateException()
+
+        decision_type = "ChooseAction"
+
+    elif game_turn.state == "AwaitingCardDecision":
+        if (game_turn.main_card_source is None or
+            game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+            raise exceptions.InvalidGameStateException()
+
+        main_card = _get_pending_main_card(
+            session,
+            game_session,
+            game_round,
+            game_turn
+        )
+
+        if game_turn.main_card_source == "DrawPile":
+            legal_actions = [
+                "DiscardDrawPileCard",
+                "SingleCardReplace",
+            ]
+            if len(hand_cards) >= 2:
+                legal_actions.append("MultiCardReplace")
+
+            ability_type = ABILITY_BY_CARD_VALUE.get(main_card.value)
+            if ability_type is not None:
+                hand_cards_with_players = _get_hand_cards_with_players(
+                    session,
+                    game_session,
+                    game_round
+                )
+                if _has_legal_ability_target(
+                    hand_cards_with_players,
+                    game_player.id,
+                    ability_type
+                ):
+                    legal_actions.append(f"Use{ability_type}")
+
+            main_card_view = DrawPileMainCardDecisionView()
+        else:
+            legal_actions = ["SingleCardReplace"]
+            if len(hand_cards) >= 2:
+                legal_actions.append("MultiCardReplace")
+            main_card_view = DiscardPileMainCardDecisionView(
+                value=main_card.value
+            )
+
+        replace_targets = [
+            DecisionTargetView(
+                owner_account_id=game_player.account_id,
+                position=game_card.position,
+                face_up=game_card.face_up
+            )
+            for game_card in hand_cards
+        ]
+        decision_type = "HandleMainCard"
+
+    elif game_turn.state == "AwaitingAbilityTarget":
+        ability = _get_active_game_turn_ability(session, game_turn.id)
+        if (ability is None or
+            ability.game_session_id != game_session.id or
+            ability.game_round_id != game_round.id or
+            ability.confirmed_at is not None or
+            ability.target_card_id is not None):
+            raise exceptions.InvalidGameStateException()
+        if ability.ability_deadline_at <= now:
+            raise exceptions.AbilityWindowExpiredException()
+
+        hand_cards_with_players = _get_hand_cards_with_players(
+            session,
+            game_session,
+            game_round
+        )
+        (
+            peek_candidates,
+            spy_candidates,
+            swap_own_candidates,
+            swap_other_candidates
+        ) = _build_ability_target_views(
+            hand_cards_with_players,
+            game_player.id
+        )
+        ability_targets = AbilityTargetContextView(
+            decision_token=ability.decision_token,
+            ability_type=ability.ability_type,
+            ability_deadline_at=ability.ability_deadline_at,
+            peek_candidates=peek_candidates,
+            spy_candidates=spy_candidates,
+            swap_own_candidates=swap_own_candidates,
+            swap_other_candidates=swap_other_candidates
+        )
+
+        if ability.ability_type == "Peek":
+            legal_actions = ["ConfirmPeekTarget", "EndAbility"]
+            if _can_undo_ability_discard(
+                session,
+                game_session,
+                game_round,
+                game_turn,
+                ability,
+                now
+            ):
+                legal_actions.append("UndoAbilityDiscard")
+        elif ability.ability_type == "Spy":
+            legal_actions = ["ConfirmSpyTarget", "EndAbility"]
+            if _can_undo_ability_discard(
+                session,
+                game_session,
+                game_round,
+                game_turn,
+                ability,
+                now
+            ):
+                legal_actions.append("UndoAbilityDiscard")
+        elif ability.ability_type == "Swap":
+            legal_actions = ["ConfirmSwapTargets", "EndAbility"]
+        else:
+            raise exceptions.InvalidGameStateException()
+
+        decision_type = "ChooseAbilityTarget"
+
+    elif game_turn.state == "AwaitingRevealConfirmation":
+        ability = _get_active_game_turn_ability(session, game_turn.id)
+        if (ability is None or
+            ability.game_session_id != game_session.id or
+            ability.game_round_id != game_round.id or
+            ability.ability_type not in ("Peek", "Spy") or
+            ability.confirmed_at is None or
+            ability.target_card_id is None):
+            raise exceptions.InvalidGameStateException()
+        if ability.ability_deadline_at <= now:
+            raise exceptions.AbilityWindowExpiredException()
+
+        target_row = session.execute(
+            select(GameCard, GamePlayer).join(
+                GamePlayer,
+                GameCard.owner_game_player_id == GamePlayer.id
+            ).where(
+                GameCard.id == ability.target_card_id,
+                GameCard.game_session_id == game_session.id,
+                GameCard.game_round_id == game_round.id,
+                GameCard.location == "Hand",
+                GamePlayer.game_session_id == game_session.id
+            )
+        ).one_or_none()
+        if target_row is None:
+            raise exceptions.InvalidGameStateException()
+        target_card, target_owner = target_row
+
+        ability_reveal = AbilityRevealContextView(
+            decision_token=ability.decision_token,
+            ability_type=ability.ability_type,
+            target_owner_account_id=target_owner.account_id,
+            target_position=target_card.position,
+            ability_deadline_at=ability.ability_deadline_at
+        )
+        legal_actions = ["EndAbility"]
+        decision_type = "ObserveAbilityReveal"
+
+    elif game_turn.state == "AwaitingPlacement":
+        if (game_turn.main_card_source is None or
+            game_turn.main_card_source not in ("DrawPile", "DiscardPile")):
+            raise exceptions.InvalidGameStateException()
+
+        main_card = _get_pending_main_card(
+            session,
+            game_session,
+            game_round,
+            game_turn
+        )
+        replace = _get_game_turn_replace(session, game_turn.id)
+        if (replace is None or
+            replace.game_session_id != game_session.id or
+            replace.game_round_id != game_round.id or
+            replace.committed_at is not None):
+            raise exceptions.InvalidGameStateException()
+
+        selected_cards = _load_selected_replace_cards(
+            session,
+            game_session,
+            game_round,
+            game_player,
+            replace
+        )
+        replace_targets = [
+            DecisionTargetView(
+                owner_account_id=game_player.account_id,
+                position=game_card.position,
+                face_up=game_card.face_up
+            )
+            for game_card in selected_cards
+        ]
+
+        if game_turn.main_card_source == "DrawPile":
+            main_card_view = DrawPileMainCardDecisionView()
+        else:
+            main_card_view = DiscardPileMainCardDecisionView(
+                value=main_card.value
+            )
+
+        if replace.outcome == "Success":
+            if replace.new_card_position is not None:
+                raise exceptions.InvalidGameStateException()
+
+            legal_actions = ["ChooseNewCardPosition"]
+            replace_placement = ReplacePlacementView(
+                decision_token=replace.decision_token,
+                task="ChooseNewCardPosition",
+                candidate_positions=[
+                    game_card.position
+                    for game_card in selected_cards
+                ],
+            )
+        elif replace.outcome == "Mismatch":
+            if replace.main_card_side is None:
+                legal_actions = ["ChooseMainCardSide"]
+                replace_placement = ReplacePlacementView(
+                    decision_token=replace.decision_token,
+                    task="ChooseMainCardSide",
+                )
+            elif (len(selected_cards) >= 3 and
+                  replace.penalty_card_id is not None and
+                  replace.penalty_card_side is None):
+                legal_actions = ["ChoosePenaltyCardSide"]
+                replace_placement = ReplacePlacementView(
+                    decision_token=replace.decision_token,
+                    task="ChoosePenaltyCardSide",
+                    main_card_side=replace.main_card_side,
+                )
+            else:
+                raise exceptions.InvalidGameStateException()
+        else:
+            raise exceptions.InvalidGameStateException()
+
+        decision_type = "HandleReplacePlacement"
+
+    else:
+        raise exceptions.InvalidGameStateException()
+
+    return DecisionContextView(
+        game_session_id=game_session.id,
+        round_number=game_round.round_number,
+        turn_id=game_turn.id,
+        turn_number=game_turn.turn_number,
+        account_id=game_player.account_id,
+        decision_type=decision_type,
+        main_card=main_card_view,
+        legal_actions=legal_actions,
+        replace_targets=replace_targets,
+        replace_placement=replace_placement,
+        ability_targets=ability_targets,
+        ability_reveal=ability_reveal,
+        deadline_at=game_turn.deadline_at,
+        server_time=now,
+        state_revision=game_session.state_revision,
+    )
+
 
 def expire_game_turn(
     session: Session,
