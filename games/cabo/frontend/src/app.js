@@ -568,7 +568,7 @@ function realAccountPage(){
   realRoomPanel()+'</section>','dashboard-main');
 }
 function realAuthLoading(){
- return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在进入 CABO…</h2><p class="subtitle" role="status">正在验证账号、房间与对局状态，请稍候。</p><p class="hint">此操作只读取账号与对局状态，不会修改任何房间或对局数据。</p></div></section>','auth-main');
+ return shell('<section class="auth-stage"><div class="auth-panel" aria-busy="true"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>正在进入 CABO…</h2><p class="subtitle" role="status">正在验证账号、房间与对局状态，请稍候。</p></div></section>','auth-main');
 }
 function realAuthUnavailable(){
  return shell('<section class="auth-stage"><div class="auth-panel"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>认证服务暂不可用</h2><p class="form-feedback" data-tone="error" role="alert">'+esc(realAuthError||'无法确认当前登录状态，请稍后重试。')+'</p><button type="button" class="primary full" data-action="retryRealAuth">重试连接</button><p class="hint">当前状态未知，并不代表已退出登录；请确认后端服务与网络后重试。</p></div></section>','auth-main');
