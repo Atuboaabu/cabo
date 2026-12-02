@@ -1271,11 +1271,15 @@ input::placeholder{color:#7d867b}
 @media(max-width:560px){
  .mini-hand{gap:6px}
  .mini-hand .playing-card{
-  width:clamp(31px,8.4vw,38px);
-  height:clamp(52px,14vw,62px);
+  width:clamp(34px,9vw,40px);
+  height:clamp(50px,13vw,58px);
   border-width:2px;
-  border-radius:5px;
+  border-radius:6px;
  }
+ /* The 8px frame inset is sized for desktop cards; on phone cards it would
+    cut through the CABO letters, so keep the frame inside the glyphs. */
+ .mini-hand .playing-card.face-down{outline-offset:-4px}
+ .self-hand .playing-card.face-down{outline-offset:-6px}
  .real-table .playing-card{touch-action:manipulation}
  .mini-hand .playing-card .card-center{font-size:9px}
  .mini-hand .card-ability{right:2px;bottom:2px;left:2px;padding:2px 1px;border-radius:3px}
@@ -1296,7 +1300,8 @@ input::placeholder{color:#7d867b}
 }
 @media(pointer:coarse) and (min-width:561px) and (max-width:900px){
  .mini-hand{gap:6px}
- .mini-hand .playing-card{width:clamp(31px,6.2vw,44px);height:clamp(52px,10.4vw,72px);border-width:2px}
+ .mini-hand .playing-card{width:clamp(34px,6.4vw,44px);height:clamp(50px,10vw,68px);border-width:2px;border-radius:6px}
+ .mini-hand .playing-card.face-down{outline-offset:-4px}
  .mini-hand .playing-card .card-center{font-size:9px}
 }
 
