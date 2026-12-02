@@ -18,6 +18,8 @@ let bootStage=null;
 // 'redirecting' means no valid Hub session; the browser leaves for the hub.
 let realAuthState='checking', realAccount=null, realAuthError='', realBusy=false;
 let realRoomConfirmation=null, realRoomDialogReturnFocus=null;
+// One acknowledgement dialog per confirmed membership revocation (Kick/Disband).
+let roomRevokedNotice=false;
 let activeDialog=null;
 // Ephemeral per-card UI state only; the value itself stays in the game state.
 let drawnCardOpen=false, drawnCardKey=null;
@@ -288,6 +290,7 @@ const realRooms=createRealRoomState({
  createSocket:options=>createRoomSocket(options),
  getAccountId:()=>realAccount?.id,
  onChange:(state,options)=>{
+  syncRoomTransition();
   if(realAuthState!=='authenticated'||screen!=='real-account')return;
   const id=discoveredGame(state.view);
   if(id&&!state.stale&&!state.pending){enterRealGame(id,state.view.id);return;}
@@ -295,7 +298,14 @@ const realRooms=createRealRoomState({
   render();
  },
  onUnauthorized:()=>restoreRealSession({skipRoomRestore:true}),
- onStarted:started=>enterRealGame(started.id,started.room_id)
+ onStarted:started=>enterRealGame(started.id,started.room_id),
+ onRevoked:()=>{
+  if(realAuthState!=='authenticated'||screen!=='real-account')return;
+  // A pending Kick/Leave confirmation is moot once membership is revoked.
+  realRoomConfirmation=null;
+  roomRevokedNotice=true;
+  render();
+ }
 });
 let roomAfterGameFlow=null;
 // True only while the result page hands control back to the Room and the
@@ -407,6 +417,53 @@ function dismissRealRoomDialog({restore=true}={}){
  deactivateDialog({restore});
  realRoomDialogReturnFocus=null;
 }
+function realRoomRevokedMarkup(){
+ if(!roomRevokedNotice)return '';
+ return '<div class="veil" data-real-room-revoked><section class="modal" role="dialog" aria-modal="true" aria-labelledby="real-room-revoked-title" aria-describedby="real-room-revoked-message" tabindex="-1"><h2 id="real-room-revoked-title">你已离开房间</h2><p id="real-room-revoked-message">房间已被解散，或你被房主移出。重新创建或加入一个房间即可继续游戏。</p><div class="button-row"><button type="button" class="primary" data-action="realRoomRevokedDismiss" data-modal-cancel>知道了</button></div></section></div>';
+}
+function syncRevokedDialog(){
+ const node=root.querySelector('[data-real-room-revoked] .modal');
+ if(!node||activeDialog?.node===node)return;
+ activateDialog(node,()=>dismissRoomRevokedNotice(),root.querySelector('[data-action="realRoomCreate"]'));
+}
+function dismissRoomRevokedNotice({restore=true}={}){
+ roomRevokedNotice=false;
+ const veil=root.querySelector('[data-real-room-revoked]');
+ if(veil?.remove)veil.remove();
+ else if(screen==='real-account')render();
+ deactivateDialog({restore});
+}
+// Create/Join is a short transition, so it must never flash a dialog on fast
+// responses. The overlay is rendered only when the request is still pending
+// after a short threshold; quick successes and failures keep the inline status.
+let roomTransitionTimer=null,roomTransitionVisible=false,roomTransitionKind=null;
+const ROOM_TRANSITION_DELAY_MS=350;
+function syncRoomTransition(){
+ const pending=realRooms.state.pending;
+ const active=pending==='create'||pending==='join';
+ if(!active){
+  if(roomTransitionTimer!=null){clearTimeout(roomTransitionTimer);roomTransitionTimer=null;}
+  roomTransitionVisible=false;roomTransitionKind=null;
+  return;
+ }
+ if(roomTransitionVisible||roomTransitionTimer!=null)return;
+ roomTransitionKind=pending;
+ roomTransitionTimer=setTimeout(()=>{
+  roomTransitionTimer=null;
+  // A Create/Join that already reached its authoritative GET moves to
+  // pending 'read' without an intermediate emit; the transition still owns it.
+  const current=realRooms.state.pending;
+  if(screen==='real-account'&&realAuthState==='authenticated'&&
+     (current==='create'||current==='join'||current==='read')){
+   roomTransitionVisible=true;render();
+  }else roomTransitionKind=null;
+ },ROOM_TRANSITION_DELAY_MS);
+}
+function realRoomTransitionMarkup(){
+ if(!roomTransitionVisible)return '';
+ const label=roomTransitionKind==='join'?'正在加入房间…':'正在创建房间…';
+ return '<div class="veil" data-real-room-transition><section class="modal room-transition-panel" role="status" aria-live="polite"><div class="ornament" aria-hidden="true">♤　♧　♤</div><h2>'+label+'</h2><p class="subtitle">正在向服务器确认房间成员，请稍候。</p></section></div>';
+}
 function hubHomeUrl(){
  return typeof location!=='undefined'?new URL('/',location.origin).toString():'/';
 }
@@ -430,7 +487,7 @@ function shell(inner,cls=''){
  return '<div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-icon">♤</span>cabo</div><div class="top-actions">'+(topAccountMarkup()||'<span class="mode-tag">'+mode+'</span>')+'</div></header>'+
   (notice?'<div class="notice '+(notice.startsWith('✕')?'error':notice.startsWith('✓')?'success':'')+'" role="'+(notice.startsWith('✕')?'alert':'status')+'">'+esc(notice)+btn('×','dismiss','close')+'</div>':'')+
   '<main class="main '+cls+'">'+inner+'</main><footer class="footer">一张圆桌，一起 CABO。</footer>'+
-  (screen==='real-account'?realRoomDialogMarkup():screen==='real-game'?gameConfirmMarkup():'')+'</div>';
+  (screen==='real-account'?realRoomDialogMarkup()+realRoomRevokedMarkup()+realRoomTransitionMarkup():screen==='real-game'?gameConfirmMarkup():'')+'</div>';
 }
 const seatLayouts={
  1:[[50,84]],
@@ -636,7 +693,7 @@ function render(){
  screen='real-account';
  if(bootStage==='room'){root.innerHTML=realAuthLoading();return;}
  if(!realBusy)realRooms.resumeNotifications();
- root.innerHTML=realAccountPage();syncOpenDialog();
+ root.innerHTML=realAccountPage();syncOpenDialog();syncRevokedDialog();
 }
 function beginHubLogin(){
  const url=hubAuthUrl();
@@ -646,7 +703,7 @@ function beginHubLogin(){
 // verified Hub session sends the browser back to the portal to sign in and
 // return to the current CABO URL afterwards.
 async function restoreRealSession({skipRoomRestore=false}={}){
- realAuthState='checking';realRoomConfirmation=null;bootStage='session';
+ realAuthState='checking';realRoomConfirmation=null;roomRevokedNotice=false;bootStage='session';
  realRooms.pauseNotifications();realGames.reset({keepLocator:true});realRooms.reset({keepLocator:true});render();
  try{
   const account=await createAuthApi().getMe();
@@ -811,6 +868,7 @@ root.addEventListener('click',e=>{
  if(a==='realRoomCopy'&&realAuthState==='authenticated'&&screen==='real-account'){void copyRealRoomCode(el);return;}
  if(a==='realRoomRecheck'&&realAuthState==='authenticated'&&screen==='real-account'){void realRooms.restore();return;}
  if(a==='realRoomCancel'){dismissRealRoomDialog();return;}
+ if(a==='realRoomRevokedDismiss'){dismissRoomRevokedNotice();return;}
  if(a==='realRoomApprove'){approveRealRoom();return;}
  if(a==='realRoomReady'&&realAuthState==='authenticated'&&screen==='real-account'){
   const me=realRooms.state.view?.members.find(m=>m.account_id===realAccount.id);

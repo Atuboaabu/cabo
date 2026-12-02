@@ -17,7 +17,7 @@ function storage(){
  const data=new Map();
  return {getItem:key=>data.get(key)||null,setItem:(key,v)=>data.set(key,v),removeItem:key=>data.delete(key)};
 }
-function boot({roomApi,storedId=null,me=account}={}){
+function boot({roomApi,storedId=null,me=account,timers=null}={}){
  const events={},windowEvents={},documentEvents={};
  const store=storage();
  if(storedId)store.setItem('cabo.lastRealRoomId',storedId);
@@ -49,7 +49,7 @@ function boot({roomApi,storedId=null,me=account}={}){
   createRealGameState,
   realGameMarkup:()=>'GAME',timeText:()=>'00:00',abilityPickComplete:()=>false,
   cardAbility:()=>null,
-  setTimeout:()=>1,clearTimeout(){},setInterval(){return 1;},clearInterval(){},
+  setTimeout:timers?timers.setTimeout:()=>1,clearTimeout:timers?timers.clearTimeout:function(){},setInterval(){return 1;},clearInterval(){},
   FormData:class{
    constructor(form){this.fields=form.fields;}
    *[Symbol.iterator](){yield* Object.entries(this.fields);}
@@ -470,9 +470,74 @@ test('1008 remote close followed by authoritative 403 transitions real account U
  assert.equal(ui.rooms.state.view,null);
  assert.equal(ui.store.getItem('cabo.lastRealRoomId'),null);
  assert.match(ui.root.innerHTML,/创建房间/);
- assert.match(ui.root.innerHTML,/当前房间已关闭或你已不在房间/);
+ // The lost membership is explained once in an acknowledgement dialog; the
+ // entrance itself stays clean instead of carrying a lingering error line.
+ assert.match(ui.root.innerHTML,/data-real-room-revoked/);
+ assert.match(ui.root.innerHTML,/房间已被解散，或你被房主移出/);
+ assert.match(ui.root.innerHTML,/data-action="realRoomRevokedDismiss"/);
+ assert.doesNotMatch(ui.root.innerHTML,/当前房间已关闭或你已不在房间/);
+ assert.doesNotMatch(ui.root.innerHTML,/real-room-feedback" data-tone="error"/);
  assert.doesNotMatch(ui.root.innerHTML,/data-action="realRoomRefresh"/);
  assert.equal(ui.mockSends(),0);
+ // Acknowledging closes the dialog and leaves the entrance usable.
+ clickReal(ui,'realRoomRevokedDismiss');
+ assert.doesNotMatch(ui.root.innerHTML,/data-real-room-revoked/);
+ assert.match(ui.root.innerHTML,/data-action="realRoomCreate"/);
+ assert.match(ui.root.innerHTML,/real-room-join-form/);
+});
+
+test('a Create that finishes before the transition threshold never shows the overlay',async()=>{
+ const timers={active:[],setTimeout(fn,ms){timers.active.push({fn,ms,cleared:false});return timers.active.length;},
+  clearTimeout(id){const t=timers.active[id-1];if(t)t.cleared=true;}};
+ const ui=boot({roomApi:{
+  async createRoom(){return baseRoom;},
+  async getRoom(){return {...baseRoom,members};}
+ },timers});
+ await flush();
+ const frames=[];
+ let content=ui.root.innerHTML;
+ Object.defineProperty(ui.root,'innerHTML',{
+  configurable:true,get:()=>content,set(value){content=String(value);frames.push(content);}
+ });
+ assert.equal(await ui.rooms.createRoom(),true);
+ assert.match(ui.root.innerHTML,/成员与座位/);
+ assert.ok(frames.every(html=>!html.includes('data-real-room-transition')),
+  'a quick Create must not flash the transition overlay at all');
+ const armed=timers.active.find(timer=>timer.ms===350);
+ assert.ok(armed&&armed.cleared,'the armed overlay timer must be cancelled on completion');
+});
+test('Create/Join transition overlay appears only after the request stays pending',async()=>{
+ for(const op of ['create','join']){
+  let release;
+  const timers={active:[],setTimeout(fn,ms){timers.active.push({fn,ms,cleared:false});return timers.active.length;},
+   clearTimeout(id){const t=timers.active[id-1];if(t)t.cleared=true;}};
+  const ui=boot({roomApi:{
+   createRoom:async()=>baseRoom,
+   joinRoom:async()=>baseRoom,
+   getRoom:async()=>new Promise(resolve=>release=()=>resolve({...baseRoom,members}))
+  },timers});
+  await flush();
+  const frames=[];
+  let content=ui.root.innerHTML;
+  Object.defineProperty(ui.root,'innerHTML',{
+   configurable:true,get:()=>content,set(value){content=String(value);frames.push(content);}
+  });
+  if(op==='join')ui.rooms.setJoinCode('ABC234');
+  const started=op==='create'?ui.rooms.createRoom():ui.rooms.joinRoom();
+  await flush();
+  assert.ok(frames.length>=1);
+  assert.ok(frames.every(html=>!html.includes('data-real-room-transition')),
+   'no overlay may appear before the delay threshold');
+  const delayed=timers.active.find(timer=>timer.ms===350&&!timer.cleared);
+  assert.ok(delayed,'the transition timer must stay armed while the write is pending');
+  delayed.fn();
+  assert.match(ui.root.innerHTML,/data-real-room-transition/);
+  assert.match(ui.root.innerHTML,new RegExp(op==='create'?'正在创建房间':'正在加入房间'));
+  release();
+  assert.equal(await started,true);
+  assert.match(ui.root.innerHTML,/成员与座位/);
+  assert.doesNotMatch(ui.root.innerHTML,/data-real-room-transition/);
+ }
 });
 
 test('kicked member rechecks silently on window focus even when WebSocket close is missed',async()=>{

@@ -12,12 +12,15 @@ const trace=(event,roomId,extra={})=>{
 };
 
 
-export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthorized=()=>{},onStarted=()=>{},getAccountId=()=>null,createSocket=null,setTimeoutFn=globalThis.setTimeout,clearTimeoutFn=globalThis.clearTimeout,random=Math.random}={}) {
+export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthorized=()=>{},onStarted=()=>{},onRevoked=()=>{},getAccountId=()=>null,createSocket=null,setTimeoutFn=globalThis.setTimeout,clearTimeoutFn=globalThis.clearTimeout,random=Math.random}={}) {
   const state={
     roomId:null,view:null,pending:null,error:'',errorCode:'',errorStatus:0,outcomeUnknown:false,
     joinCode:'',stale:false,quietRead:false,currentConfirmed:false
   };
   let generation=0,queuedRoomChange=false,queuedCloseVerification=false,queuedReturnVerification=false,notificationsPaused=false;
+  // The app confirms a revoked membership with one modal; the callback fires at
+  // most once per confirmed Room until membership is re-established.
+  let revokedNotified=false;
   // Single recovery owner and at most one timeout for the current generation.
   let recovery=null;
   function isRecoveryActive(r){
@@ -207,6 +210,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
     state.roomId=null;state.view=null;state.pending=null;state.error='';
     state.errorCode='';state.errorStatus=0;
     state.outcomeUnknown=false;state.joinCode='';state.stale=false;state.quietRead=false;
+    revokedNotified=false;
     emit(silent?{silent:true}:undefined);
   }
   function setJoinCode(value){
@@ -232,7 +236,16 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       save(null);
       state.currentConfirmed=true;
       state.roomId=null;state.view=null;state.stale=false;
-    }else if(kind==='read'||kind==='mutation'){
+      // The entrance stays clean; the app states the loss of membership once
+      // in an acknowledgement dialog instead of a lingering inline error.
+      state.error='';
+      if(!revokedNotified){
+        revokedNotified=true;
+        Promise.resolve().then(onRevoked).catch(()=>{});
+      }
+      return true;
+    }
+    if(kind==='read'||kind==='mutation'){
       // Mutation conflicts / network uncertainty require a fresh GET before
       // any more writes. A kick-target 404 does not invalidate the whole Room.
       state.stale=!!state.view;
@@ -241,6 +254,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       if(error?.status===401){state.currentConfirmed=false;cancelRecovery();state.view=null;socket?.close();}
     }
     if(error?.status===401)Promise.resolve().then(onUnauthorized).catch(()=>{});
+    return false;
   }
   async function readRoom(id,{silent=false,fromClose=false}={}) {
     if(state.pending || !UUID.test(id))return false;
@@ -263,6 +277,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       state.roomId=id;state.view=room;state.currentConfirmed=true;state.error='';state.stale=false;
       state.errorCode='';state.errorStatus=0;
       state.outcomeUnknown=false;
+      revokedNotified=false;
       save(id);
       reconcileRoomSocket(room);
       confirmedRecoveryRead(id);
@@ -272,9 +287,6 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
         if(fromClose)trace('close-recheck-result',id,{status:error?.status||0});
         if(!background || [401,403,404].includes(error?.status)){
           failure(error,'read');
-          if(fromClose&&(error?.status===403||error?.status===404)){
-            state.error='当前房间已关闭或你已不在房间，请重新创建或加入。';
-          }
           changed=true;
         }
         // Transient notification GET failures are silent. Preserve the last
@@ -312,6 +324,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       if(room.id.toLowerCase()!==roomId.toLowerCase())throw Error('服务端返回的房间 ID 不一致，请重新验证。');
       state.view=room;state.currentConfirmed=true;state.error='';state.stale=false;state.outcomeUnknown=false;
       state.errorCode='';state.errorStatus=0;
+      revokedNotified=false;
       reconcileRoomSocket(room);
       return true;
     }catch(error){
@@ -353,6 +366,7 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       }
       state.currentConfirmed=true;state.outcomeUnknown=false;state.error='';
       state.errorCode='';state.errorStatus=0;
+      revokedNotified=false;
       return true;
     }catch(error){
       if(token!==generation||accountId!==getAccountId())return false;
@@ -442,11 +456,13 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
         return true;
       }catch(error){
         if(token!==generation||queuedCloseVerification||queuedReturnVerification)return false;
-        failure(error,'read');
+        const revoked=failure(error,'read');
         // A confirmed write followed by an authoritative 403/404 means the
         // Room locator has been invalidated. No Room ID remains to refresh.
         // For transient GET failures retain the locator and offer read-only retry.
-        state.error=action==='start'
+        // A revocation already surfaces through the acknowledgement dialog, so
+        // it does not also leave an inline error behind.
+        if(!revoked)state.error=action==='start'
           ? ((error?.status===403||error?.status===404)
             ? '开始游戏请求已返回 201，但当前房间已无法访问，请返回房间入口。'
             : '开始游戏请求已返回 201，游戏可能已成功开始，但暂时无法确认最新房间状态。请刷新房间核实，勿重复点击「开始游戏」。')

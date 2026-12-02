@@ -1346,3 +1346,13 @@ input::placeholder{color:#7d867b}
 .intermission-clock small{font:12px system-ui,sans-serif;color:var(--cabo-cream-muted)}
 .intermission-pending{margin:0;font:13px system-ui,sans-serif;color:var(--cabo-cream-muted)}
 .intermission-hint{margin:0;font:12px system-ui,sans-serif;color:#9bb3a5}
+
+/* Revoked membership acknowledgement + delayed Create/Join transition.
+   Both veils fade in so the overlay never snaps into the page. */
+.veil[data-real-room-revoked],.veil[data-real-room-transition]{animation:cabo-veil-in .18s ease-out}
+@keyframes cabo-veil-in{from{opacity:0}to{opacity:1}}
+.room-transition-panel{width:min(420px,100%);text-align:center}
+.room-transition-panel h2{margin:10px 0 8px}
+.room-transition-panel .subtitle{margin:0;font-family:system-ui,sans-serif;font-size:14px}
+.room-transition-panel .ornament{font-size:22px}
+@media(prefers-reduced-motion:reduce){.veil[data-real-room-revoked],.veil[data-real-room-transition]{animation:none}}

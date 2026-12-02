@@ -10,8 +10,8 @@ const guestMember={account_id:guest,username:'Bob',seat_index:2,is_ready:false,i
 const lobby={id,room_code:'ABC234',state:'Lobby',host_account_id:host,members:[hostMember,guestMember]};
 const store=()=>{const data=new Map();return {getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};};
 const fail=(status,unknown=false)=>Object.assign(new Error('后端拒绝或请求不确定'),{status,outcomeUnknown:unknown,code:'HTTP_ERROR'});
-function setup({api={},identity=guest,view=lobby,storage=store(),onUnauthorized=()=>{}}={}){
- const rooms=createRealRoomState({api,storage,getAccountId:()=>identity,onUnauthorized});
+function setup({api={},identity=guest,view=lobby,storage=store(),onUnauthorized=()=>{},onRevoked=()=>{}}={}){
+ const rooms=createRealRoomState({api,storage,getAccountId:()=>identity,onUnauthorized,onRevoked});
  rooms.state.roomId=id;rooms.state.view=view;rooms.state.currentConfirmed=true;
  storage.setItem('cabo.lastRealRoomId',id);
  return {rooms,storage};
@@ -154,8 +154,10 @@ test('Reset/logout invalidates in-flight mutation and subsequent read response',
 test('acknowledged Ready/Kick followed by 403/404 clears Room and never suggests an impossible refresh',async()=>{
  for(const status of [403,404]){
   for(const action of ['ready','kick']){
+   let revoked=0;
    const {rooms,storage}=setup({
     identity:action==='kick'?host:guest,
+    onRevoked:()=>{revoked++;},
     api:{
      async setReady(){return {account_id:guest,is_ready:true};},
      async kickMember(){return null;},
@@ -167,8 +169,11 @@ test('acknowledged Ready/Kick followed by 403/404 clears Room and never suggests
    assert.equal(rooms.state.roomId,null);
    assert.equal(rooms.state.view,null);
    assert.equal(storage.getItem('cabo.lastRealRoomId'),null);
-   assert.match(rooms.state.error,/房间已无法访问/);
-   assert.doesNotMatch(rooms.state.error,/请刷新房间/);
+   // The lost membership is acknowledged once by the app dialog; no inline
+   // error may suggest an impossible refresh of a revoked Room.
+   assert.equal(rooms.state.error,'');
+   await Promise.resolve();
+   assert.equal(revoked,1,'membership revocation is acknowledged exactly once');
   }
  }
 });
@@ -305,8 +310,8 @@ test('Start 201 followed by transient GET failure explicitly warns Start may alr
 });
 test('Start 201 then GET 404 is an access check, not a POST endpoint or member error',async()=>{
  const ready={...lobby,members:[hostMember,{...guestMember,is_ready:true}]};
- let starts=0;
- const {rooms,storage}=setup({identity:host,view:ready,api:{
+ let starts=0,revoked=0;
+ const {rooms,storage}=setup({identity:host,view:ready,onRevoked:()=>{revoked++;},api:{
   async startGame(){starts++;return {id:'123e4567-e89b-12d3-a456-426614174006',room_id:id,state:'InitialReveal',started_at:'2026-11-17T09:00:00Z'};},
   async getRoom(){throw fail(404);}
  }});
@@ -315,7 +320,9 @@ test('Start 201 then GET 404 is an access check, not a POST endpoint or member e
  assert.equal(rooms.state.roomId,null);
  assert.equal(rooms.state.view,null);
  assert.equal(storage.getItem('cabo.lastRealRoomId'),null);
- assert.match(rooms.state.error,/开始游戏请求已返回 201/);
- assert.match(rooms.state.error,/当前房间已无法访问/);
- assert.doesNotMatch(rooms.state.error,/目标成员|最新成员|接口不可用|刷新房间/);
+ // The revoked membership is stated by the acknowledgement dialog; the Room
+ // state must not invent a refreshable Room or a member/endpoint error.
+ assert.equal(rooms.state.error,'');
+ await Promise.resolve();
+ assert.equal(revoked,1);
 });

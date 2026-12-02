@@ -41,10 +41,10 @@ class FakeClock{
   this.now=end;await tick();
  }
 }
-const setup=({api,storage=store(),onChange=()=>{},clock=new FakeClock()}={})=>{
+const setup=({api,storage=store(),onChange=()=>{},onRevoked=()=>{},clock=new FakeClock()}={})=>{
  FakeWebSocket.sockets=[];
  const rooms=createRealRoomState({
-  api,storage,onChange,getAccountId:()=>member,
+  api,storage,onChange,onRevoked,getAccountId:()=>member,
   setTimeoutFn:clock.setTimeout,clearTimeoutFn:clock.clearTimeout,random:()=>1,
   createSocket:opts=>createRoomSocket({...opts,WebSocketImpl:FakeWebSocket,baseUrl:'http://localhost:8000'})
  });
@@ -308,8 +308,8 @@ test('transient notification GET failure keeps old Room and avoids error flash',
 });
 
 test('server 1008 Kick close rechecks Room, then revokes access on GET 403',async()=>{
- let reads=0;const storage=store(),emitted=[];
- const {rooms,sockets}=setup({storage,onChange:(state)=>emitted.push({roomId:state.roomId,error:state.error}),api:{
+ let reads=0,revoked=0;const storage=store(),emitted=[];
+ const {rooms,sockets}=setup({storage,onRevoked:()=>{revoked++;},onChange:(state)=>emitted.push({roomId:state.roomId,error:state.error}),api:{
   getRoom:async()=>{if(++reads===1)return view(a);throw Object.assign(new Error('forbidden'),{status:403});}
  }});
  rooms.state.roomId=a;await rooms.refresh();
@@ -318,7 +318,9 @@ test('server 1008 Kick close rechecks Room, then revokes access on GET 403',asyn
  assert.equal(rooms.state.roomId,null);
  assert.equal(rooms.state.view,null);
  assert.equal(storage.getItem('cabo.lastRealRoomId'),null);
- assert.match(rooms.state.error,/当前房间已关闭或你已不在房间/);
+ // The revocation is confirmed once, without a lingering inline error.
+ assert.equal(revoked,1);
+ assert.equal(rooms.state.error,'');
  assert.equal(sockets.length,1,'closed socket cannot auto reconnect');
 });
 test('Host Disband or Leave close revalidates and revokes Room on GET 404',async()=>{
