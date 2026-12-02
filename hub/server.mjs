@@ -8,8 +8,14 @@ import { connect } from 'node:net';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildHub } from './scripts/build.mjs';
 
 const hubRoot = resolve(dirname(fileURLToPath(import.meta.url)));
+// The hub is served from a startup build so every process start produces
+// fresh content-hashed JS/CSS; old hashed files stay on disk for pages
+// loaded before a rolling deploy.
+const webRoot = resolve(hubRoot, 'dist');
+buildHub();
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 4321);
 const backendBase = new URL(process.env.HUB_BACKEND_URL || 'http://127.0.0.1:4322');
@@ -211,7 +217,7 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  await serveStatic(req, res, hubRoot, url.pathname);
+  await serveStatic(req, res, webRoot, url.pathname);
 });
 
 // CABO realtime: pass WebSocket upgrades through to the API process.
