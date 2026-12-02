@@ -35,6 +35,7 @@ function boot({roomApi,storedId=null,me=account}={}){
   gateway:{snapshot:()=>({account:null,room:null,game:null,connection:'disconnected'}),send:async()=>{sent++;return{status:'Accepted'};}},
   assertCompatible:v=>v,formatRemaining:()=>'-',
   createAuthApi:()=>({getMe:async()=>me}),
+  createHubSessionKeepalive:()=>({start(){},stop(){},ping:async()=>true}),
   createRoomApi:()=>({
    getCurrentRoom:typeof roomApi.getCurrentRoom==='function'
     ?roomApi.getCurrentRoom

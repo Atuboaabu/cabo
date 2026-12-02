@@ -755,6 +755,31 @@ input::placeholder{color:#7d867b}
 .notice-actions{display:inline-flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .notice-actions button{min-height:34px;padding:6px 14px;font-size:12px;border-radius:9px}
 .real-table .self-seat{width:min(720px,calc(100% - 28px))}
+/* Own hand: card width tracks the seat width and hand count, so a growing
+   hand shrinks to fit instead of clipping at the felt edges. Past a legible
+   floor (9+ cards on a phone) the hand wraps to a second row. */
+.real-table .self-hand{
+ --hand-gap:4px;
+ --hand-max:93px;
+ width:100%;
+ flex-wrap:wrap;
+ column-gap:var(--hand-gap);
+ row-gap:6px;
+ container-type:inline-size;
+}
+.real-table .self-hand .playing-card{
+ --hand-card-w:calc((100cqi - (var(--hand-count,4) - 1)*var(--hand-gap))/var(--hand-count,4));
+ width:min(var(--hand-max),var(--hand-card-w));
+ height:auto;
+ aspect-ratio:2/3;
+ min-width:34px;
+}
+.real-table .self-hand .card-center{font-size:clamp(10px,calc(var(--hand-card-w)*.32),30px)}
+.real-table .self-hand .playing-card.face-down .card-center{font-size:clamp(7px,calc(var(--hand-card-w)*.18),17px)}
+.real-table .self-hand .card-corner{font-size:clamp(8px,calc(var(--hand-card-w)*.14),13px)}
+.real-table .self-hand .playing-card.has-ability .card-center{transform:translateY(clamp(-8px,calc(var(--hand-card-w)*-.09),-4px))}
+.real-table .self-hand .card-ability b{font-size:clamp(6px,calc(var(--hand-card-w)*.086),8px)}
+.real-table .self-hand .card-ability small{font-size:clamp(6px,calc(var(--hand-card-w)*.075),7px)}
 .real-table .piles{top:40%}
 .seat-strip{
  display:flex;
@@ -1262,6 +1287,10 @@ input::placeholder{color:#7d867b}
    legible face and real spacing; side seats wrap into a 2×2 grid so the
    larger cards still clear the draw/discard piles. */
 @media(max-width:560px){
+ /* The oval felt narrows toward the bottom; raise the seat and inset the
+    hand so the outer cards clear the curved mask. */
+ .real-table .self-hand{--hand-max:64px;width:calc(100% - 32px)}
+ .real-table .self-seat{bottom:10%}
  .mini-hand{gap:6px}
  .mini-hand .playing-card{
   width:clamp(34px,9vw,40px);

@@ -6,8 +6,10 @@ import { createGameApi } from './game-api.js';
 import { createGameSocket } from './game-ws.js';
 import { createRealGameState } from './real-game-state.js';
 import { realGameMarkup, timeText, abilityPickComplete } from './real-game-page.js';
+import { createHubSessionKeepalive } from './hub-session-keepalive.js';
 
 const root=document.querySelector('#app');
+const hubKeepalive=createHubSessionKeepalive();
 let screen='real-account',notice='';
 // Entry chain (session -> room -> game view) renders one static card the whole
 // time instead of a sequence of per-step status cards.
@@ -636,12 +638,14 @@ async function restoreRealSession({skipRoomRestore=false}={}){
    realRooms.reset(); // Account switch must not reuse a previous member's Room View.
   }
   realAccount=account;realAuthState='authenticated';realAuthError='';screen='real-account';
+  hubKeepalive.start();
   if(!skipRoomRestore){bootStage='room';await realRooms.restore();
    if(realRooms.state.currentConfirmed&&screen!=='real-game')realGames.reset();}
  }catch(error){
   realAccount=null;bootStage=null;
   if(error.status===401){
    realAuthState='redirecting';realAuthError='';realRoomConfirmation=null;realRooms.reset();realGames.reset();
+   hubKeepalive.stop();
   }else{
    realAuthState='unavailable';
    realAuthError=error.message||'认证服务暂不可用，无法确认当前会话。';

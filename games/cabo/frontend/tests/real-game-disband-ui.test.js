@@ -36,6 +36,7 @@ async function boot(){
   passwordsMatch:(left,right)=>left===right,passwordConfirmationFeedback:()=>'',
   resendSecondsRemaining:()=>0,VERIFICATION_COOLDOWN_MS:60000,
   createAuthApi:()=>({getMe:async()=>account,logout:async()=>null}),
+  createHubSessionKeepalive:()=>({start(){},stop(){},ping:async()=>true}),
   createRoomApi:()=>roomApi,
   createRoomSocket:()=>({connect(){return true;},close(){}}),
   createGameApi:()=>({}),

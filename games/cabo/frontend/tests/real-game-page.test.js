@@ -93,6 +93,15 @@ test('The table never renders a hidden card value, even if one were attached',()
  assert.ok(!/title="[^"]*12/.test(html));
 });
 
+test('A growing own hand exposes its count so cards can size to the seat width',()=>{
+ const hand=Array.from({length:7},(_,i)=>({position:i,face_up:false}));
+ const html=realGameMarkup(state({view:view({players:[
+  player(me,'Alice',0,hand),
+  player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:false}])
+ ]})}));
+ assert.ok(html.includes('class="self-hand" style="--hand-count:7"'),
+  'the hand exposes its count for width-aware card sizing');
+});
 test('Settling hides even cards the server already marked face-up',()=>{
  const settling=view({phase:'Settling',active_turn:null});
  const html=realGameMarkup(state({view:settling,context:null,turnRemainingSeconds:null}));
