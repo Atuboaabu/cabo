@@ -129,6 +129,10 @@
 .real-room-area .real-room-feedback{padding:12px 14px;margin:12px 0;border-radius:10px;font:600 13px/1.55 system-ui,sans-serif}
 .real-room-area .real-room-feedback[data-tone="error"]{color:#78352d;background:#f9e7e1;border:1px solid #bd8577;border-left:4px solid #a65244}
 .real-room-area .real-room-feedback[data-tone="info"]{color:#6a532d;background:#f3ead5;border:1px solid #ceb88a}
+/* Returning from a finished game: a calm inline status, no blocking panel. */
+.real-room-area .room-returning{animation:room-returning-pulse 1.6s ease-in-out infinite}
+@keyframes room-returning-pulse{50%{opacity:.6}}
+@media(prefers-reduced-motion:reduce){.real-room-area .room-returning{animation:none}}
 .real-room-area input[name="roomCode"]{font:700 21px/1.3 system-ui,sans-serif;letter-spacing:.12em;text-transform:uppercase}
 @media(max-width:650px){
  .real-room-card .room-summary{gap:13px}
@@ -755,13 +759,16 @@ input::placeholder{color:#7d867b}
 .notice-actions{display:inline-flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .notice-actions button{min-height:34px;padding:6px 14px;font-size:12px;border-radius:9px}
 .real-table .self-seat{width:min(720px,calc(100% - 28px))}
-/* Own hand: card width tracks the seat width and hand count, so a growing
-   hand shrinks to fit instead of clipping at the felt edges. Past a legible
-   floor (9+ cards on a phone) the hand wraps to a second row. */
+/* Own hand: card width tracks the felt width and hand count, so a growing
+   hand shrinks to fit instead of clipping at the felt edges. The felt is the
+   size container: the oval narrows toward its bottom, so the hand may use at
+   most 60% of the felt width at the seat's height. Past a legible floor the
+   hand wraps to a second row. */
+.real-table .game-felt{container-type:inline-size}
 .real-table .self-hand{
  --hand-gap:4px;
  --hand-max:93px;
- width:100%;
+ width:min(100%,60cqi);
  flex-wrap:wrap;
  column-gap:var(--hand-gap);
  row-gap:6px;
@@ -901,7 +908,9 @@ input::placeholder{color:#7d867b}
  /* The felt is 606px tall on phones; 39% put the piles against the top
     seats. Settle them into the middle of the open felt instead. */
  .real-table .piles{top:48%}
- .real-table .self-seat{bottom:3%;gap:6px}
+ /* Narrow, short felt: keep the seat high enough that the hand clears the
+    tightening bottom curve instead of sitting in the oval's narrow tip. */
+ .real-table .self-seat{bottom:12%;gap:6px}
  .real-table .self-seat>small{display:none}
  .seat-strip{flex-direction:column;padding:7px 9px;gap:6px}
  .strip-copy{flex:none;width:100%}
@@ -1287,10 +1296,10 @@ input::placeholder{color:#7d867b}
    legible face and real spacing; side seats wrap into a 2×2 grid so the
    larger cards still clear the draw/discard piles. */
 @media(max-width:560px){
- /* The oval felt narrows toward the bottom; raise the seat and inset the
-    hand so the outer cards clear the curved mask. */
- .real-table .self-hand{--hand-max:64px;width:calc(100% - 32px)}
- .real-table .self-seat{bottom:10%}
+ /* The oval felt narrows toward the bottom; raise the seat and keep the hand
+    within 74% of the felt width so the outer cards clear the curved mask. */
+ .real-table .self-hand{--hand-max:64px;width:min(calc(100% - 32px),74cqi)}
+ .real-table .self-seat{bottom:12%}
  .mini-hand{gap:6px}
  .mini-hand .playing-card{
   width:clamp(34px,9vw,40px);

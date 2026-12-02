@@ -101,6 +101,39 @@ test('Join normalizes lowercase input and renders only verified GET',async()=>{
  assert.match(ui.root.innerHTML,/ABC234/);
  assert.match(ui.root.innerHTML,/成员与座位/);
 });
+test('Create/Join keep the entrance while the first authoritative Room GET is pending',async()=>{
+ for(const op of ['create','join']){
+  let release;
+  const ui=boot({roomApi:{
+   createRoom:async()=>baseRoom,
+   joinRoom:async()=>baseRoom,
+   getRoom:async()=>new Promise(resolve=>release=()=>resolve({...baseRoom,members}))
+  }});
+  await flush();
+  const frames=[];
+  let content=ui.root.innerHTML;
+  Object.defineProperty(ui.root,'innerHTML',{
+   configurable:true,
+   get:()=>content,
+   set(value){content=String(value);frames.push(content);}
+  });
+  if(op==='join')ui.rooms.setJoinCode('ABC234');
+  const pending=op==='create'?ui.rooms.createRoom():ui.rooms.joinRoom();
+  await flush();
+  assert.ok(frames.length>=1);
+  // No intermediate frame may claim the Room is unavailable before the
+  // authoritative GET resolves; the entrance stays visible with its status.
+  for(const html of frames){
+   assert.doesNotMatch(html,/房间信息暂不可用/);
+   assert.match(html,/正在(创建|加入)房间/);
+  }
+  release();
+  assert.equal(await pending,true);
+  assert.match(ui.root.innerHTML,/ABC234/);
+  assert.match(ui.root.innerHTML,/成员与座位/);
+  assert.doesNotMatch(ui.root.innerHTML,/房间信息暂不可用/);
+ }
+});
 test('pending restored Room displays no members until server confirms GET',async()=>{
  let release;
  const pending=new Promise(resolve=>release=resolve);

@@ -298,6 +298,9 @@ const realRooms=createRealRoomState({
  onStarted:started=>enterRealGame(started.id,started.room_id)
 });
 let roomAfterGameFlow=null;
+// True only while the result page hands control back to the Room and the
+// authoritative GET /rooms/current is still in flight.
+let returningToRoom=false;
 function refreshCurrentRoomAfterGame(){
  // GET /rooms/current is the only authority after Kick/Disband; the old
  // Room locator may already be revoked.
@@ -336,16 +339,19 @@ async function returnToRoomAfterGame(){
  screen='real-account';
  realGames.reset({keepLocator:true});
  notice=aborted?'对局已被房主中止。':'';
+ // Keep the lobby calm with one inline "正在返回房间…" status until the
+ // authoritative GET resolves; never flash the blocking Room panels.
+ returningToRoom=true;
  render();
- await refreshCurrentRoomAfterGame();
+ try{ await refreshCurrentRoomAfterGame(); }
+ finally{ returningToRoom=false; }
  if(realAuthState!=='authenticated'||screen!=='real-account')return;
  if(realRooms.state.currentConfirmed&&!realRooms.state.view){
   notice=(aborted?'对局已被房主中止。':'')+(wasHost?'房间已解散。':'你已被移出房间或房间已解散。');
-  render();
  }else if(aborted&&realRooms.state.currentConfirmed&&realRooms.state.view){
   notice='对局已被房主中止，已回到房间大厅。';
-  render();
  }
+ render();
 }
 // The host dissolves the Room from the in-game menu. The Room API is the same
 // endpoint used in the Lobby; during Playing the Room View is stale, so the
@@ -452,6 +458,12 @@ function roomSeatsMarkup(r,members,lobby,isHost,locked){
 }
 function realRoomPanel(){
  const room=realRooms.state,waiting=!!room.pending;
+ // Returning from a finished game: one inline status line keeps the page
+ // calm instead of flashing the blocking ROOM STATUS / ROOM ACCESS panels.
+ // A real error still falls through to the honest error panel below.
+ if(returningToRoom&&!room.error)
+  return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>当前房间</h2></div></div>'
+   +'<p class="real-room-feedback room-returning" data-tone="info" role="status" aria-live="polite">正在返回房间…</p></section>';
  if(!room.currentConfirmed){
   const network=!room.errorStatus||room.errorStatus>=500;
   const title=waiting?'正在确认当前房间':room.outcomeUnknown?'操作结果尚不能确认':'无法确认当前房间';
@@ -515,9 +527,13 @@ function realRoomPanel(){
     '<div class="room-table-felt" aria-hidden="true"><span class="felt-pip pip-a">♤</span><span class="felt-pip pip-b">♧</span><span class="felt-line"></span></div>'+
     '<h3 class="sr-only">成员与座位</h3><div class="member-list seat-ring">'+seats+'</div>'+
     tableDock+'</div></article>'
-   :statePanel({tone:'error',eyebrow:'ROOM ACCESS',title:'房间信息暂不可用',error:room.error,
-     body:'<p>服务器尚未确认房间访问权限，目前不展示成员。</p><p class="hint">如查询失败，请点击「刷新房间」。网络错误并不代表房间已解散。</p>',
-     actions:btn('刷新房间','realRoomRefresh','primary',waiting||realBusy)}))+'</section>';
+   :statePanel({tone:room.pending==='read'?'info':'error',eyebrow:'ROOM ACCESS',
+     title:room.pending==='read'?'正在读取房间信息':'房间信息暂不可用',error:room.error,
+     body:room.pending==='read'
+      ?'<p role="status">正在向服务器确认房间成员…</p>'
+      :'<p>服务器尚未确认房间访问权限，目前不展示成员。</p><p class="hint">如查询失败，请点击「刷新房间」。网络错误并不代表房间已解散。</p>',
+     busy:room.pending==='read',
+     actions:room.pending==='read'?'':btn('刷新房间','realRoomRefresh','primary',waiting||realBusy)}))+'</section>';
  }
  return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>房间大厅</h2><p class="hint">加入朋友的牌桌，或自己开一桌。</p></div></div>'+pending+error
  +'<div class="paper-card lobby-entry">'

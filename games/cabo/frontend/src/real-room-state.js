@@ -303,7 +303,10 @@ export function createRealRoomState({api,storage=null,onChange=()=>{},onUnauthor
       // Only an HTTP 201/200 RoomResponse supplies a genuine ID.
       roomId=result.id;
       state.roomId=roomId;save(roomId);
-      state.pending='read';emit();
+      // Do not emit between the write and the authoritative GET: the Room has
+      // no verified View yet, and an intermediate render would flash an
+      // unconfirmed "Room unavailable" panel before the members arrive.
+      state.pending='read';
       const room=await api.getRoom(roomId);
       if(token!==generation)return false;
       if(room.id.toLowerCase()!==roomId.toLowerCase())throw Error('服务端返回的房间 ID 不一致，请重新验证。');
