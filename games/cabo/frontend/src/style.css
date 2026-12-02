@@ -880,7 +880,9 @@ input::placeholder{color:#7d867b}
  .real-table .opponent>small,.real-table .self-seat>small{font-size:9px;padding:1px 6px}
  .felt-outline::after{display:none}
  .table-status{width:calc(100% - 4px);font-size:11px}
- .real-table .piles{top:39%}
+ /* The felt is 606px tall on phones; 39% put the piles against the top
+    seats. Settle them into the middle of the open felt instead. */
+ .real-table .piles{top:48%}
  .real-table .self-seat{bottom:3%;gap:6px}
  .real-table .self-seat>small{display:none}
  .seat-strip{flex-direction:column;padding:7px 9px;gap:6px}
