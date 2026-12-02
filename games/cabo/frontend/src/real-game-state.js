@@ -235,13 +235,22 @@ export function createRealGameState({
    if(state.gameId&&!state.terminal)await loadResult({silent:true,afterChange:true});
    if(token!==generation)return;
    if(!state.terminal&&state.gameId){
-    await refresh();
-    if(token!==generation)return;
-    if(state.view&&!state.error)state.error='服务器已关闭实时连接，请手动同步对局状态。';
-    emit();
-   }
-   onForcedClose(state.result);
-  })().finally(()=>{forcedCloseFlow=null;});
+   await refresh();
+   if(token!==generation)return;
+   if(state.view&&!state.error)state.error='服务器已关闭实时连接，请手动同步对局状态。';
+   emit();
+  }
+  onForcedClose(state.result);
+  // A 1008 close is only a hint: if the authoritative reads above still show
+  // a live Game and membership, the connection was dropped transiently and
+  // should recover without requiring a manual sync.
+  if(token===generation&&!state.terminal&&state.gameId&&state.view){
+   if(state.error==='服务器已关闭实时连接，请手动同步对局状态。')state.error='';
+   reconnectSuppressed=false;
+   emit();
+   scheduleReconnect();
+  }
+ })().finally(()=>{forcedCloseFlow=null;});
   return forcedCloseFlow;
  }
  function connect(){
@@ -288,8 +297,10 @@ export function createRealGameState({
   state.deadlineMs=Date.parse(v.initial_peek_deadline_at);
   state.remainingSeconds=Math.max(0,Math.ceil((state.deadlineMs-nowServer())/1000));
   const me=v.players.find(p=>p.account_id===getAccountId());
-  if(me?.initial_peek_completed){endedLocally=true;}
-  if(nowServer()>=state.deadlineMs)expired=true;
+  // A new round starts a fresh peek window: flags set for the previous round
+  // must not keep the table in "view window unavailable" state.
+  endedLocally=!!me?.initial_peek_completed;
+  expired=nowServer()>=state.deadlineMs;
   if(!inWindow())clearPrivate();
   else{
    for(const pos of [...state.privateCards.keys()])

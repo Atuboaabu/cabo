@@ -281,7 +281,6 @@ function tableStatus(s,g,me,{initial,settling,active,turnExpired}){
  if(turnExpired&&(initial||mine))add('notice-info','回合计时已到，等待服务器迁移。');
  if(s.outcomeUnknown)add('notice-error',esc(s.error||'操作结果未知，请重试原请求。'),button('重试原请求','realGameRetry','gold'));
  else if(s.error)add('notice-error',esc(s.error));
- else if(locked&&!s.outcomeUnknown)add('notice-pending','正在等待服务器确认操作…');
  if(!lines.length)return '';
  return '<div class="table-status">'+lines.join('')+'</div>';
 }
@@ -437,10 +436,13 @@ export function realGameMarkup(s,ui={}){
   '<button type="button" class="menu-item" data-action="realGameBack">返回账号</button>'+
   '</div></details>';
  const timer=intermission?timeText(s.readyRemainingSeconds):initial?timeText(s.remainingSeconds):s.turnRemainingSeconds!=null?timeText(s.turnRemainingSeconds):'—';
+ const discardValue=g.discard_pile.top_card_value;
+ const discardAbility=cardAbility(discardValue);
+ const discardLabel='弃牌堆顶牌'+(discardValue!=null?'：'+discardValue+(discardAbility?'，'+discardAbility.name+'（'+discardAbility.label+'）':''):'为空')+(canTake(s,g,me)?'，可取牌':'');
  return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局'+(g.active_turn?' · 回合 '+esc(g.active_turn.turn_number):'')+'</span><h1>'+(intermission?'轮次间等待':initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
   statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone"><div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
   '<div class="piles"><div class="pile-slot"><button type="button" class="deck'+(canDraw(s,g,me)?' interactive':'')+'" '+(canDraw(s,g,me)?'data-action="realGameDraw"':'disabled')+' aria-label="抽牌堆，'+(canDraw(s,g,me)?'可抽牌：':'')+esc(g.draw_pile.card_count)+' 张"><span>CABO</span></button><span>抽牌堆 · '+esc(g.draw_pile.card_count)+'</span></div>'+
-  '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="弃牌堆顶牌'+(g.discard_pile.top_card_value!=null?'：'+esc(g.discard_pile.top_card_value):'为空')+(canTake(s,g,me)?'，可取牌':'')+'"><span>'+esc(g.discard_pile.top_card_value??'—')+'</span></button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
+  '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="'+esc(discardLabel)+'"'+(discardAbility?' title="'+esc(discardAbility.name+'：'+discardAbility.effect)+'"':'')+'><span>'+esc(discardValue??'—')+'</span>'+(discardAbility?'<span class="discard-ability" aria-hidden="true">'+esc(discardAbility.name)+'</span>':'')+'</button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
   '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+
   (ui.showDrawnCard===false?'':drawnCardOverlay(s))+(ui.showReveal===false?'':revealOverlay(s))+
   (ui.showPick===false?'':confirmAbilityOverlay(s))+(ui.showPlacement===false?'':placementOverlay(s))+'</div>';

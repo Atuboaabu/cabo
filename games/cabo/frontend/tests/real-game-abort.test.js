@@ -47,7 +47,7 @@ const resultCompleted={...resultAborted,state:'Completed',winner_account_ids:[me
 const flush=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
 
 function harness({result=resultAborted,getGame=async()=>view}={}){
- const logs={game:0,context:0,result:0,aborted:0,forced:0,timers:[]};
+ const logs={game:0,context:0,result:0,aborted:0,forced:0,sockets:0,timers:[]};
  let handlers=null;
  const api={
   async getGame(){logs.game++;return getGame();},
@@ -58,7 +58,7 @@ function harness({result=resultAborted,getGame=async()=>view}={}){
  };
  const games=createRealGameState({
   api,storage:storage(),getAccountId:()=>me,
-  createSocket:options=>{handlers=options;return {connect(){return true;},close(){}};},
+  createSocket:options=>{handlers=options;return {connect(){logs.sockets++;return true;},close(){}};},
   onAborted:()=>{logs.aborted++;},
   onForcedClose:()=>{logs.forced++;},
   setTimeoutFn:(fn,ms)=>{const timer={fn,ms,cleared:false};logs.timers.push(timer);return timer;},
@@ -109,7 +109,7 @@ test('any GET /games 409 is treated as an ended game, not a state-conflict error
  assert.equal(logs.result,1);
 });
 
-test('WS close 1008 never reconnects and settles through GameResult',async()=>{
+test('WS close 1008 settles an aborted game through GameResult without reconnecting',async()=>{
  const {games,logs,closed}=harness();
  assert.equal(await games.enter(game,room),true);
  closed(1008);
@@ -119,6 +119,23 @@ test('WS close 1008 never reconnects and settles through GameResult',async()=>{
  assert.equal(logs.aborted,1);
  assert.equal(logs.forced,1);
  assert.equal(logs.timers.filter(timer=>!timer.cleared).length,0,'no reconnect or handshake timer remains');
+});
+test('WS close 1008 on a live game verifies authority and reconnects automatically',async()=>{
+ const {games,logs,closed}=harness({result:resultPlaying});
+ assert.equal(await games.enter(game,room),true);
+ const connects=logs.sockets;
+ closed(1008);
+ await flush();
+ assert.equal(games.state.terminal,false);
+ assert.equal(logs.forced,1);
+ assert.equal(games.state.error,'','a transient close must not leave a manual-sync error');
+ const reconnect=logs.timers.filter(timer=>!timer.cleared).sort((a,b)=>a.ms-b.ms)[0];
+ assert.ok(reconnect,'a reconnect timer must be scheduled');
+ assert.equal(reconnect.ms,1000);
+ reconnect.fn();
+ await flush();
+ assert.equal(logs.sockets,connects+1,'the live game socket is recreated');
+ assert.equal(games.state.wsConnected,false,'OPEN, not construction, confirms the connection');
 });
 
 test('Lobby Room host UI follows host_account_id after room.changed',async()=>{

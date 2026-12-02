@@ -475,6 +475,7 @@ function realRoomPanel(){
   const isHost=!!r&&r.host_account_id===realAccount.id;
   const lobby=r?.state==='Lobby'&&!!me;
   const locked=waiting||room.stale||room.outcomeUnknown||realBusy;
+  const canStart=!!lobby&&!locked&&realRooms.allowedMutation('start');
   const startReason=!lobby||!isHost?null
    :waiting?'正在同步房间状态，完成后可以开始游戏。'
    :room.outcomeUnknown?'上次操作结果尚未确认，请先重新查询房间。'
@@ -483,10 +484,10 @@ function realRoomPanel(){
    :members.length<2?'至少需要 2 名玩家才能开始游戏。'
    :members.some(member=>member.account_id!==r.host_account_id&&!member.is_ready)?'所有其他玩家准备后才能开始游戏。'
    :null;
-  const startReasonMarkup=lobby&&isHost&&startReason?'<p class="hint real-start-reason" id="real-start-reason" role="status">'+esc(startReason)+'</p>':'';
+  const startBlock=isHost&&lobby&&!canStart?'aria-disabled="true" data-block-reason="'+esc(startReason||'当前暂时不能开始游戏，请稍后再试。')+'"':'';
   const lobbyActions=lobby?'<div class="real-lobby-actions table-dock-actions">'
    +(!isHost?'<button type="button" class="primary dock-wide" data-action="realRoomReady" '+(locked?'disabled':'')+'>'+(me.is_ready?'取消准备':'准备')+'</button>':'')
-   +(isHost?'<button type="button" class="primary table-start" data-action="realRoomStart" '+(lobby&&!locked&&realRooms.allowedMutation('start')?'':'disabled'+(startReason?' aria-describedby="real-start-reason"':''))+'>开始游戏</button>':'')
+   +(isHost?'<button type="button" class="primary table-start" data-action="realRoomStart" '+(startBlock||'')+'>开始游戏</button>':'')
    +'<button type="button" class="outline'+(!isHost?' dock-wide':'')+'" data-action="realRoomLeave" '+(locked?'disabled':'')+'>离开房间</button>'
    +(isHost?'<button type="button" class="danger" data-action="realRoomDisband" '+(locked?'disabled':'')+'>解散房间</button>':'')
    +'</div>':'';
@@ -504,7 +505,7 @@ function realRoomPanel(){
   const tableDock=lobbyActions||playingMarkup||room.stale
    ?'<div class="table-dock">'
     +(room.stale?'<p class="real-room-feedback" data-tone="info" role="status">这是上次确认的房间信息，请刷新后核实最新状态。</p>':'')
-    +playingMarkup+lobbyActions+startReasonMarkup+
+    +playingMarkup+lobbyActions+
    '</div>'
    :'';
   return '<section class="real-room-area"><div class="section-heading"><div><span class="eyebrow">牌桌</span><h2>当前房间</h2><p class="hint">2–4 人围桌，新成员自动落座。</p></div><button type="button" class="outline" data-action="realRoomRefresh" '+(waiting?'disabled':'')+'>刷新房间</button></div>'
@@ -797,6 +798,7 @@ root.addEventListener('click',e=>{
   return;
  }
  if(a==='realRoomStart'&&realAuthState==='authenticated'&&screen==='real-account'){
+  if(el.dataset.blockReason){notice=el.dataset.blockReason;render();return;}
   if(!realBusy&&realRooms.allowedMutation('start'))realRooms.startGame();
   return;
  }

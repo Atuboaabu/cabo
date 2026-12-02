@@ -187,10 +187,10 @@ test('delegated Join form sends normalized backend code',async()=>{
  assert.match(ui.root.innerHTML,/房间码/);
 });
 
-function clickReal(ui,action){
+function clickReal(ui,action,dataset={}){
  ui.events.click({target:{closest(selector){
   if(selector==='[data-auth]')return null;
-  if(selector==='[data-action]')return {disabled:false,dataset:{action}};
+  if(selector==='[data-action]')return {disabled:false,dataset:{action,...dataset}};
   return null;
  }}});
 }
@@ -484,13 +484,14 @@ test('Host Start button enabled only for verified eligible Lobby, hidden for gue
  await flush();await flush();
  assert.match(hostUI.root.innerHTML,/data-action="realRoomStart"/);
  assert.match(hostUI.root.innerHTML,/开始游戏/);
- assert.doesNotMatch(hostUI.root.innerHTML,/data-action="realRoomStart" disabled/);
+ assert.doesNotMatch(hostUI.root.innerHTML,/data-action="realRoomStart" aria-disabled/);
  const notReady=boot({storedId:id,roomApi:{getRoom:async()=>({...baseRoom,members:[{...members[0],is_ready:false},members[1]]})}});
  await flush();await flush();
- assert.match(notReady.root.innerHTML,/data-action="realRoomStart" disabled/);
+ assert.match(notReady.root.innerHTML,/data-action="realRoomStart" aria-disabled="true" data-block-reason="所有其他玩家准备后才能开始游戏。"/);
+ assert.doesNotMatch(notReady.root.innerHTML,/real-start-reason/);
  const alone=boot({storedId:id,roomApi:{getRoom:async()=>({...baseRoom,members:[members[1]]})}});
  await flush();await flush();
- assert.match(alone.root.innerHTML,/data-action="realRoomStart" disabled/);
+ assert.match(alone.root.innerHTML,/data-action="realRoomStart" aria-disabled="true" data-block-reason="至少需要 2 名玩家才能开始游戏。"/);
  const guest=boot({me:{id:members[0].account_id,username:'Bob',email:'bob@example.com'},storedId:id,
   roomApi:{getRoom:async()=>({...baseRoom,members:readyMembers})}});
  await flush();await flush();
@@ -503,6 +504,19 @@ test('Host Start button enabled only for verified eligible Lobby, hidden for gue
  assert.doesNotMatch(playing.root.innerHTML,/data-action="realRoomStart"/);
  assert.doesNotMatch(playing.root.innerHTML,/data-action="realRoomDisband"/);
  assert.equal(playing.store.getItem('cabo.lastRealRoomId'),id);
+});
+test('Blocked Start click shows the reason instead of starting',async()=>{
+ let starts=0;
+ const ui=boot({storedId:id,roomApi:{
+  getRoom:async()=>({...baseRoom,members:[{...members[0],is_ready:false},members[1]]}),
+  async startGame(){starts++;}
+ }});
+ await flush();await flush();
+ assert.doesNotMatch(ui.root.innerHTML,/class="notice/);
+ clickReal(ui,'realRoomStart',{blockReason:'所有其他玩家准备后才能开始游戏。'});
+ await flush();
+ assert.equal(starts,0);
+ assert.match(ui.root.innerHTML,/class="notice[^"]*" role="status">所有其他玩家准备后才能开始游戏。</);
 });
 test('Host Start click issues exactly one POST, then enters Playing after authoritative GET',async()=>{
  let starts=0,finishGet,reads=0;

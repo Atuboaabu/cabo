@@ -360,14 +360,14 @@ test('HandleReplacePlacement asks through a dialog and keeps no rail',()=>{
  assert.ok(!position.includes('command-rail')&&!side.includes('command-rail'));
 });
 
-test('Status lines above the table carry settlement, pending, failure and final-turn info',()=>{
+test('Status lines above the table carry settlement, failure and final-turn info without a pending banner',()=>{
  const settling=realGameMarkup(state({
   view:view({phase:'Settling',active_turn:null}),context:null,turnRemainingSeconds:null
  }));
  assert.ok(settling.includes('轮次结算中'));
  const pending=realGameMarkup(state({command:{kind:'draw'}}));
- assert.ok(pending.includes('正在等待服务器确认操作…'));
- assert.ok(pending.includes('notice-pending'));
+ assert.ok(!pending.includes('正在等待服务器确认操作…'));
+ assert.ok(!pending.includes('notice-pending'));
  const failed=realGameMarkup(state({error:'该操作已不被当前阶段允许。'}));
  assert.ok(failed.includes('notice-error'));
  assert.ok(failed.includes('该操作已不被当前阶段允许。'));
@@ -378,6 +378,16 @@ test('Status lines above the table carry settlement, pending, failure and final-
  assert.ok(!settling.includes('command-rail')&&!failed.includes('real-table-bottom'));
 });
 
+test('Discard pile top face labels the matching ability only for 7–12',()=>{
+ const spy=realGameMarkup(state({view:view({discard_pile:{card_count:2,top_card_value:9}})}));
+ assert.ok(spy.includes('discard-ability'));
+ assert.ok(spy.includes('>Spy</span></button>'));
+ assert.ok(spy.includes('aria-label="弃牌堆顶牌：9，Spy（看对手）'));
+ assert.ok(spy.includes('title="Spy：秘密查看其他玩家 1 张背面牌"'));
+ const plain=realGameMarkup(state({view:view({discard_pile:{card_count:2,top_card_value:13}})}));
+ assert.ok(!plain.includes('discard-ability'));
+ assert.ok(plain.includes('aria-label="弃牌堆顶牌：13'));
+});
 test('The initial-peek strip counts views and offers only ending the window',()=>{
  const initial=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:deadline,
   players:[

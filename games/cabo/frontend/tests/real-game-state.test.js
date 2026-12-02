@@ -76,9 +76,11 @@ function harness({
   async getDecisionContext(){logs.context++;return getContext();},
   async getCurrentActionPrivateView(){logs.private++;if(privateError)throw privateError;return {value:privateValue};},
   async getAbilityReveal(){logs.reveal++;if(!reveal)throw Object.assign(Error('no reveal'),{status:404});return reveal;},
+  async getInitialPeekView(){return {game_session_id:game,account_id:me,deadline_at:farDeadline,
+   server_time:far,revealed_cards:[],remaining_peek_count:2};},
   async getResult(){logs.result++;return getResult();}
  };
- for(const name of ['drawFromDrawPile','takeFromDiscardPile','discardDrawPileCard','singleCardReplace',
+ for(const name of ['initialPeek','completeInitialPeek','drawFromDrawPile','takeFromDiscardPile','discardDrawPileCard','singleCardReplace',
   'multiCardReplace','completeReplacePlacement','discardDrawPileCardWithAbility',
   'confirmAbilityTarget','endAbility','undoAbilityDiscard','callCabo','readyForNextRound']){
   api[name]=async(...args)=>{logs.commands.push([name,...args]);
@@ -377,6 +379,31 @@ test('A round transition opens the settlement popup once and closing enters the 
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(logs.result,1);
  assert.equal(games.state.showResult,false);
+});
+
+test('The next round reopens the initial peek window after the previous peek was ended',async()=>{
+ const peekView=revision=>view({phase:'InitialPeek',active_turn:null,
+  initial_peek_deadline_at:farDeadline,state_revision:revision,
+  players:[
+   {...player(me,'Alice',0,[{position:0,face_up:false},{position:1,face_up:false}]),
+    initial_peek_completed:false,initial_peek_confirmed_positions:[]},
+   {...player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:false}]),
+    initial_peek_completed:false,initial_peek_confirmed_positions:[]}
+  ]});
+ let current=peekView(4);
+ const {games,logs}=harness({getGame:async()=>current,result:resultPlaying});
+ await games.enter(game,room);
+ assert.equal(games.state.peekAllowed,true);
+ // Ending round 1's peek window must not disable the window for later rounds.
+ current=view({phase:'PlayerTurn',state_revision:5});
+ assert.equal(await games.complete(),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(games.state.peekAllowed,false);
+ current=peekView(6);
+ assert.equal(await games.refresh(),true);
+ assert.equal(games.state.view.phase,'InitialPeek');
+ assert.equal(games.state.peekAllowed,true,'the new round must accept peek clicks again');
+ assert.equal(logs.commands.filter(command=>command[0]==='initialPeek').length,0);
 });
 
 test('Entering a game already in InitialPeek does not open a settlement popup',async()=>{
