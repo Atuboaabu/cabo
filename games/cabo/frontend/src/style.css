@@ -1265,6 +1265,41 @@ input::placeholder{color:#7d867b}
  .real-table .table-zone{min-height:618px}
 }
 
+/* Phones: opponents' cards are Spy/Swap tap targets, so each card gets a
+   legible face and real spacing; side seats wrap into a 2×2 grid so the
+   larger cards still clear the draw/discard piles. */
+@media(max-width:560px){
+ .mini-hand{gap:6px}
+ .mini-hand .playing-card{
+  width:clamp(31px,8.4vw,38px);
+  height:clamp(52px,14vw,62px);
+  border-width:2px;
+  border-radius:5px;
+ }
+ .real-table .playing-card{touch-action:manipulation}
+ .mini-hand .playing-card .card-center{font-size:9px}
+ .mini-hand .card-ability{right:2px;bottom:2px;left:2px;padding:2px 1px;border-radius:3px}
+ .mini-hand .card-ability b{font-size:7px}
+ .opponent.pos-1 .mini-hand,.opponent.pos-2 .mini-hand{
+  display:grid;
+  grid-template-columns:repeat(2,auto);
+  justify-content:center;
+  gap:6px;
+ }
+}
+@media(pointer:coarse){
+ .real-table .playing-card{touch-action:manipulation}
+ .real-table .playing-card.selectable:active{
+  border-color:#f6cf7a;
+  box-shadow:0 0 0 3px rgba(246,207,122,.68),2px 4px 6px rgba(0,0,0,.4);
+ }
+}
+@media(pointer:coarse) and (min-width:561px) and (max-width:900px){
+ .mini-hand{gap:6px}
+ .mini-hand .playing-card{width:clamp(31px,6.2vw,44px);height:clamp(52px,10.4vw,72px);border-width:2px}
+ .mini-hand .playing-card .card-center{font-size:9px}
+}
+
 /* Round intermission: a quiet waiting state between rounds, not another dialog. */
 .intermission-zone{display:grid;place-items:center;border-radius:32px}
 .intermission-wait{display:grid;justify-items:center;gap:12px;width:min(420px,100%);padding:40px 28px;text-align:center;
