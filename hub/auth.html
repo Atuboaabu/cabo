@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>奥乐星球 · 登录 / 注册</title>
+<meta name="description" content="奥乐账号 —— 一个账号通行全部在线桌游。登录后创建牌桌、邀请好友，并随时回到大厅。" />
+<meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#E9DEC8" media="(prefers-color-scheme: light)" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="奥乐星球" />
+<meta property="og:title" content="奥乐星球 · 登录 / 注册" />
+<meta property="og:description" content="一个奥乐账号，通行全部在线桌游。" />
+<meta property="og:image" content="https://boardgameworld.cloud/assets/brand/og-cover.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="奥乐星球 · 社长奥买嘎与奥家班" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="./assets/brand/omaiga-favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="auth-page">
+
+<!-- SVG sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <defs>
+    <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12h13M13.5 6.5 19 12l-5.5 5.5"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M12 5.5v13M5.5 12h13"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12.5 9.2 16.7 19 7"/>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <circle cx="12" cy="12" r="4.2"/>
+      <path d="M12 3v1.8M12 19.2V21M3 12h1.8M19.2 12H21M5.6 5.6l1.3 1.3M17.1 17.1l1.3 1.3M18.4 5.6l-1.3 1.3M6.9 17.1l-1.3 1.3"/>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M20.2 14.6A8.6 8.6 0 1 1 9.4 3.8a7 7 0 0 0 10.8 10.8z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ================= NAV ================= -->
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="./index.html" aria-label="奥乐星球 返回大厅">
+      <img class="brand-mark" src="./assets/brand/omaiga-mark.svg" alt="" width="34" height="34" />
+      <span>
+        <span class="brand-name">奥乐星球</span>
+        <span class="brand-sub">AO Planet</span>
+      </span>
+    </a>
+    <div class="nav-actions">
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深浅主题" aria-pressed="false">
+        <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <a class="back-link" href="./index.html">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow"/></svg>
+        返回大厅
+      </a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap auth-main">
+  <!-- ================= HERO ================= -->
+  <section class="auth-hero" aria-label="奥乐账号介绍">
+    <span class="eyebrow">AO Planet Account · 登星通行证</span>
+    <h1>一张通行证，<br />登陆<span class="accent">奥乐星球</span>。</h1>
+    <p>登录奥乐星球，创建牌桌、邀请好友；从这里进入每一款桌游，也可以随时回到大厅。</p>
+
+    <div class="cover-strip" aria-hidden="true">
+      <img class="strip-cover" src="./assets/cabo-cover.jpg" alt="" />
+      <img class="strip-cover" src="./assets/splendor-cover.png" alt="" />
+      <span class="strip-cover strip-more"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span>
+    </div>
+
+    <ul class="visual-points">
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>一个奥乐账号，通行全部桌游</li>
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>创建牌桌、邀请好友，都从这里开始</li>
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>之后上新的桌游，无需重复注册</li>
+    </ul>
+
+    <figure class="cat-note">
+      <img src="./assets/brand/omaiga-mark.svg" alt="" width="40" height="40" />
+      <figcaption>
+        <p>“账号通用，牌桌随便开。喵。”</p>
+        <span>奥买嘎 · 社长 / 首席开桌官</span>
+      </figcaption>
+    </figure>
+
+    <div class="auth-crew" aria-label="奥家班五名船员">
+      <span class="auth-crew-faces" aria-hidden="true">
+        <img src="./assets/brand/crew/omaiga-illustrated.webp" alt="" width="32" height="32" />
+        <img src="./assets/brand/crew/aoteman-illustrated.webp" alt="" width="32" height="32" />
+        <img src="./assets/brand/crew/aosika-illustrated.webp" alt="" width="32" height="32" />
+        <img src="./assets/brand/crew/aorunju-illustrated.webp" alt="" width="32" height="32" />
+        <img src="./assets/brand/crew/aolaifu-illustrated.webp" alt="" width="32" height="32" />
+      </span>
+      <p><strong>奥家班已就位</strong><span>五名船员，一颗星球</span></p>
+    </div>
+  </section>
+
+  <!-- ================= AUTH CARD ================= -->
+  <section class="auth-card" aria-label="登录或注册">
+    <div class="tabs" role="group" aria-label="选择登录或注册">
+      <button class="tab" type="button" data-tab="login" aria-pressed="true">登录</button>
+      <button class="tab" type="button" data-tab="register" aria-pressed="false">注册</button>
+    </div>
+
+    <div class="panel" id="panel-login">
+      <form class="form" id="loginForm" autocomplete="on">
+        <label class="field">
+          <span class="field-label">邮箱</span>
+          <input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" required />
+        </label>
+        <label class="field">
+          <span class="field-label">密码</span>
+          <input class="input" type="password" name="password" autocomplete="current-password" placeholder="输入密码" required />
+        </label>
+        <div class="form-links">
+          <a class="text-link" href="#" data-placeholder="入口演示：密码找回待接入">忘记密码？</a>
+        </div>
+        <p class="form-msg" id="loginMsg" role="status" hidden></p>
+        <button class="btn btn--primary btn--block" type="submit">登录</button>
+        <p class="switch-hint">还没有账号？<a class="text-link" href="#register" data-switch="register">立即注册</a></p>
+      </form>
+    </div>
+
+    <div class="panel" id="panel-register" hidden>
+      <form class="form" id="registerForm" autocomplete="on" novalidate>
+        <label class="field">
+          <span class="field-label">用户昵称</span>
+          <input class="input" type="text" name="nickname" autocomplete="nickname" placeholder="好友看到的名字" required />
+          <span class="field-hint">昵称全局唯一，之后会显示在每款桌游中。</span>
+          <span class="field-hint">2–20 位，可使用中文、字母、数字、下划线或短横线。</span>
+        </label>
+        <label class="field">
+          <span class="field-label">邮箱</span>
+          <input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" required />
+        </label>
+        <div class="field">
+          <label class="field-label" for="regCode">邮箱验证码</label>
+          <div class="field-row">
+            <input class="input" id="regCode" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" required />
+            <button class="btn btn--ghost btn--small" id="sendCode" type="button">发送验证码</button>
+          </div>
+          <span class="field-hint" id="codeHint">验证码 10 分钟内有效，请查收邮箱；本地开发请查看后端控制台。</span>
+        </div>
+        <label class="field">
+          <span class="field-label">密码</span>
+          <input class="input" type="password" name="password" autocomplete="new-password" placeholder="设置密码" required />
+          <span class="field-hint">8–128 位字符。</span>
+        </label>
+        <label class="field">
+          <span class="field-label">确认密码</span>
+          <input class="input" type="password" name="confirm" autocomplete="new-password" placeholder="再次输入密码" required />
+        </label>
+        <p class="form-msg" id="registerMsg" role="status" hidden></p>
+        <button class="btn btn--primary btn--block" type="submit">完成注册</button>
+        <p class="switch-hint">注册成功后，请使用邮箱登录</p>
+      </form>
+    </div>
+
+    <p class="legal">继续即表示同意 <a href="#">服务条款</a> 与 <a href="#">隐私政策</a></p>
+    <p class="demo-note" id="authNote">奥乐账号就是登星通行证：登录后，可在各桌游间通行。</p>
+  </section>
+</main>
+
+<!-- ================= FOOTER ================= -->
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="footer-brand">
+      <img class="brand-mark" src="./assets/brand/omaiga-mark.svg" alt="" width="26" height="26" />
+      <strong>奥乐星球 · 总入口</strong>
+    </span>
+    <span>© 2026 奥乐星球 · 仅供开发演示</span>
+  </div>
+</footer>
+
+<script type="module" src="./src/auth-page.js"></script>
+</body>
+</html>

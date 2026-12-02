@@ -1,0 +1,27 @@
+[project]
+name = "kaizhuo-hub-backend"
+version = "0.1.0"
+description = "Kaizhuo hub: independent identity provider and game catalog service"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi[standard]>=0.115",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "httpx>=0.27",
+    "pydantic-settings>=2.0",
+    "email-validator>=2.0",
+    "pwdlib[argon2]>=0.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

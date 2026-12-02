@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>开桌 · 登录 / 注册</title>
+<meta name="description" content="开桌账号 —— 一个账号通行全部在线桌游。登录后创建牌桌、邀请好友，并随时回到大厅。" />
+<meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#E9DEC8" media="(prefers-color-scheme: light)" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="开桌 · 登录 / 注册" />
+<meta property="og:description" content="一个开桌账号，通行全部在线桌游。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%2315803D'/%3E%3Crect x='13' y='10' width='16' height='24' rx='4' fill='none' stroke='%23E9B25E' stroke-width='2.5' transform='rotate(-10 21 22)'/%3E%3Crect x='20' y='13' width='16' height='24' rx='4' fill='none' stroke='%23F6E7C6' stroke-width='2.5' transform='rotate(8 28 25)'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  /* ============ Design tokens ============ */
+  :root {
+    --font-display: 'Fredoka', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --font-body: 'Nunito', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+    --radius-md: 16px;
+    --radius-lg: 24px;
+    --radius-pill: 999px;
+
+    --wrap: 1180px;
+    --gutter: clamp(20px, 4vw, 48px);
+
+    --ease-out: cubic-bezier(.22, .61, .36, 1);
+  }
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0F172A;
+    --nav-bg: rgba(15, 23, 42, .74);
+    --surface: #192134;
+    --soft: rgba(255, 255, 255, .05);
+    --field-bg: #0F172A;
+    --ink: #F4F6FB;
+    --ink-muted: #9AA8BF;
+    --line: rgba(255, 255, 255, .08);
+    --line-strong: rgba(255, 255, 255, .18);
+
+    --gold-text: #E9B25E;
+    --focus: #E9B25E;
+    --ring: rgba(233, 178, 94, .16);
+
+    --cta-bg: #E9A93C;
+    --cta-ink: #1C1204;
+    --cta-shadow: rgba(233, 169, 60, .38);
+    --btn-ghost-hover: rgba(233, 178, 94, .12);
+
+    --icon-tile: rgba(233, 178, 94, .12);
+    --card-shadow: 0 24px 48px -28px rgba(0, 0, 0, .65);
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+    --font-display: Georgia, 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
+    --bg: #E9DEC8;
+    --nav-bg: rgba(238, 228, 207, .78);
+    --surface: #FBF4E6;
+    --soft: rgba(38, 54, 39, .06);
+    --field-bg: #F6EDDA;
+    --ink: #263627;
+    --ink-muted: #5E5646;
+    --line: rgba(38, 54, 39, .14);
+    --line-strong: rgba(38, 54, 39, .28);
+
+    --gold-text: #8A5D22;
+    --focus: #214C32;
+    --ring: rgba(33, 76, 50, .14);
+
+    --cta-bg: #214C32;
+    --cta-ink: #F7EFDC;
+    --cta-shadow: rgba(33, 76, 50, .32);
+    --btn-ghost-hover: rgba(33, 76, 50, .08);
+
+    --icon-tile: rgba(33, 76, 50, .10);
+    --card-shadow: 0 24px 44px -30px rgba(59, 44, 20, .45);
+  }
+
+  /* ============ Base ============ */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--font-body);
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    font-size: 16px;
+    line-height: 1.5;
+    transition: background .3s var(--ease-out), color .3s var(--ease-out);
+  }
+  body.auth-page { display: flex; flex-direction: column; }
+  .auth-page main { flex: 1; }
+  [hidden] { display: none !important; }
+  ::selection { background: var(--gold-text); color: #1C1204; }
+
+  .wrap {
+    width: min(var(--wrap), calc(100% - var(--gutter) * 2));
+    margin-inline: auto;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+
+  .icon { width: 18px; height: 18px; flex: none; }
+  .icon-sm { width: 15px; height: 15px; }
+
+  /* ============ Buttons ============ */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    padding: 13px 26px;
+    font-family: var(--font-body);
+    font-size: 15px;
+    font-weight: 800;
+    text-decoration: none;
+    cursor: pointer;
+    transition: transform .16s var(--ease-out), background .2s, border-color .2s,
+                color .2s, filter .2s, box-shadow .2s;
+  }
+  .btn:active { transform: scale(.97); }
+  .btn--primary {
+    background: var(--cta-bg);
+    color: var(--cta-ink);
+    box-shadow: 0 14px 30px -14px var(--cta-shadow);
+  }
+  .btn--primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .btn--ghost {
+    background: transparent;
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+  .btn--ghost:hover { border-color: var(--gold-text); background: var(--btn-ghost-hover); }
+  .btn--small { padding: 9px 18px; font-size: 13.5px; }
+  .btn--block { width: 100%; padding: 14px 20px; }
+  .btn[disabled] { opacity: .6; cursor: not-allowed; }
+
+  /* ============ Nav ============ */
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--nav-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-inner {
+    height: 68px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    text-decoration: none;
+    color: var(--ink);
+  }
+  .brand-mark { width: 34px; height: 34px; color: var(--gold-text); }
+  .brand-name {
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .brand-sub {
+    display: block;
+    font-family: var(--font-body);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: .3em;
+    color: var(--ink-muted);
+    margin-top: 3px;
+    text-transform: uppercase;
+  }
+  .nav-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .theme-toggle {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    transition: border-color .2s, background .2s, transform .16s var(--ease-out);
+  }
+  .theme-toggle:hover { border-color: var(--gold-text); background: var(--btn-ghost-hover); }
+  .theme-toggle:active { transform: scale(.94); }
+  .theme-toggle .icon { width: 19px; height: 19px; }
+  html[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
+  html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+  html[data-theme="light"] .theme-toggle .icon-sun { display: none; }
+  html[data-theme="light"] .theme-toggle .icon-moon { display: block; }
+
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 800;
+    color: var(--ink-muted);
+    text-decoration: none;
+    padding: 8px 4px;
+    transition: color .2s;
+  }
+  .back-link .icon { transform: rotate(180deg); }
+  .back-link:hover { color: var(--gold-text); }
+
+  /* ============ Layout ============ */
+  .auth-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(360px, .85fr);
+    gap: clamp(40px, 6vw, 88px);
+    align-items: center;
+    padding: clamp(36px, 5vw, 64px) 0 clamp(40px, 5vw, 56px);
+  }
+
+  /* ============ Hero ============ */
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: .2em;
+    text-transform: uppercase;
+    color: var(--gold-text);
+  }
+  .eyebrow::before {
+    content: "";
+    width: 28px;
+    height: 1.5px;
+    background: var(--gold-text);
+    opacity: .8;
+  }
+  .auth-hero h1 {
+    font-family: var(--font-display);
+    font-size: clamp(34px, 4.2vw, 50px);
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: -.015em;
+    margin: 16px 0 14px;
+  }
+  .auth-hero h1 .accent { color: var(--gold-text); }
+  .auth-hero p {
+    font-size: 15.5px;
+    line-height: 1.75;
+    color: var(--ink-muted);
+    max-width: 44ch;
+    margin: 0;
+  }
+
+  .cover-strip {
+    display: flex;
+    margin-top: clamp(26px, 3.4vw, 38px);
+  }
+  .strip-cover {
+    width: clamp(84px, 8vw, 104px);
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    border-radius: 14px;
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--card-shadow);
+    background: var(--surface);
+  }
+  .strip-cover + .strip-cover { margin-left: -16px; }
+  .strip-cover:nth-child(1) { transform: rotate(-5deg); }
+  .strip-cover:nth-child(2) { transform: rotate(3deg); }
+  .strip-more {
+    display: grid;
+    place-items: center;
+    border-style: dashed;
+    color: var(--ink-muted);
+    transform: rotate(-2deg);
+  }
+  .strip-more .icon { width: 24px; height: 24px; }
+
+  .visual-points {
+    list-style: none;
+    padding: 0;
+    margin: clamp(22px, 3vw, 30px) 0 0;
+    display: grid;
+    gap: 12px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  .visual-points li { display: flex; align-items: center; gap: 10px; }
+  .visual-points .icon { color: var(--gold-text); }
+
+  /* ============ Auth card ============ */
+  .auth-card {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    padding: clamp(24px, 3vw, 34px);
+    box-shadow: var(--card-shadow);
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 5px;
+    background: var(--soft);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    margin-bottom: 22px;
+  }
+  .tab {
+    border: 0;
+    background: transparent;
+    border-radius: var(--radius-pill);
+    padding: 10px 0;
+    font-family: var(--font-body);
+    font-size: 14.5px;
+    font-weight: 800;
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition: background .2s, color .2s, box-shadow .2s;
+  }
+  .tab:hover { color: var(--ink); }
+  .tab[aria-pressed="true"] {
+    background: var(--cta-bg);
+    color: var(--cta-ink);
+    box-shadow: 0 8px 18px -10px var(--cta-shadow);
+  }
+
+  .form { display: grid; gap: 16px; margin: 0; }
+  .field { display: grid; gap: 7px; }
+  .field-label {
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: .01em;
+  }
+  .field-hint { font-size: 12px; color: var(--ink-muted); }
+  .input {
+    width: 100%;
+    background: var(--field-bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    padding: 12px 14px;
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    font-weight: 600;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .input::placeholder { color: var(--ink-muted); opacity: .75; }
+  .input:focus {
+    outline: none;
+    border-color: var(--focus);
+    box-shadow: 0 0 0 3px var(--ring);
+  }
+
+  .field-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 10px;
+  }
+  .field-row .btn {
+    padding: 0 16px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .form-links { display: flex; justify-content: flex-end; margin-top: -2px; }
+  .text-link {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--gold-text);
+    text-decoration: none;
+  }
+  .text-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+  .switch-hint {
+    margin: 0;
+    text-align: center;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+
+  .legal {
+    margin: 20px 0 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink-muted);
+  }
+  .legal a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  .legal a:hover { color: var(--gold-text); }
+  .demo-note {
+    margin: 10px 0 0;
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    opacity: .75;
+  }
+
+  /* ============ Footer ============ */
+  .footer {
+    border-top: 1px solid var(--line);
+    padding: 18px 0;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .footer-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .footer-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink);
+    font-size: 13px;
+  }
+  .footer-brand .brand-mark { width: 20px; height: 20px; }
+
+  /* ============ Responsive ============ */
+  @media (max-width: 960px) {
+    .auth-main {
+      grid-template-columns: 1fr;
+      max-width: 460px;
+      padding: 36px 0 48px;
+    }
+    .auth-hero { display: none; }
+  }
+  @media (max-width: 480px) {
+    .nav-inner { height: 62px; }
+    .brand-name { font-size: 20px; }
+    .back-link { font-size: 13px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+  }
+</style>
+</head>
+<body class="auth-page">
+
+<!-- SVG sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <defs>
+    <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12h13M13.5 6.5 19 12l-5.5 5.5"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M12 5.5v13M5.5 12h13"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12.5 9.2 16.7 19 7"/>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <circle cx="12" cy="12" r="4.2"/>
+      <path d="M12 3v1.8M12 19.2V21M3 12h1.8M19.2 12H21M5.6 5.6l1.3 1.3M17.1 17.1l1.3 1.3M18.4 5.6l-1.3 1.3M6.9 17.1l-1.3 1.3"/>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M20.2 14.6A8.6 8.6 0 1 1 9.4 3.8a7 7 0 0 0 10.8 10.8z"/>
+    </symbol>
+    <symbol id="i-logo" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linecap="round">
+      <rect x="10" y="7" width="19" height="28" rx="4.5" stroke-width="2.2" transform="rotate(-10 19.5 21)"/>
+      <rect x="20" y="12" width="19" height="28" rx="4.5" stroke-width="2.2" transform="rotate(8 29.5 26)"/>
+      <circle cx="29.5" cy="26" r="3.2" fill="currentColor" stroke="none" opacity=".85"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ================= NAV ================= -->
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="hub-lobby.html" aria-label="开桌 返回大厅">
+      <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+      <span>
+        <span class="brand-name">开桌</span>
+        <span class="brand-sub">Tabletop Hub</span>
+      </span>
+    </a>
+    <div class="nav-actions">
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深浅主题" aria-pressed="false">
+        <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <a class="back-link" href="hub-lobby.html">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow"/></svg>
+        返回大厅
+      </a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap auth-main">
+  <!-- ================= HERO ================= -->
+  <section class="auth-hero" aria-label="开桌账号介绍">
+    <span class="eyebrow">Kaizhuo Account · 总入口</span>
+    <h1>一个账号，<br />通行<span class="accent">全部桌游</span>。</h1>
+    <p>登录开桌入口，创建牌桌、邀请好友；从这里进入每一款桌游，也可以随时回到大厅。</p>
+
+    <div class="cover-strip" aria-hidden="true">
+      <img class="strip-cover" src="assets/cabo-cover.jpg" alt="" />
+      <img class="strip-cover" src="assets/splendor-cover.png" alt="" />
+      <span class="strip-cover strip-more"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span>
+    </div>
+
+    <ul class="visual-points">
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>一个开桌账号，通行全部桌游</li>
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>创建牌桌、邀请好友，都从这里开始</li>
+      <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>之后上新的桌游，无需重复注册</li>
+    </ul>
+  </section>
+
+  <!-- ================= AUTH CARD ================= -->
+  <section class="auth-card" aria-label="登录或注册">
+    <div class="tabs" role="group" aria-label="选择登录或注册">
+      <button class="tab" type="button" data-tab="login" aria-pressed="true">登录</button>
+      <button class="tab" type="button" data-tab="register" aria-pressed="false">注册</button>
+    </div>
+
+    <div class="panel" id="panel-login">
+      <form class="form" id="loginForm" autocomplete="on">
+        <label class="field">
+          <span class="field-label">邮箱</span>
+          <input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" required />
+        </label>
+        <label class="field">
+          <span class="field-label">密码</span>
+          <input class="input" type="password" name="password" autocomplete="current-password" placeholder="输入密码" required />
+        </label>
+        <div class="form-links">
+          <a class="text-link" href="#">忘记密码？</a>
+        </div>
+        <button class="btn btn--primary btn--block" type="submit">登录</button>
+        <p class="switch-hint">还没有账号？<a class="text-link" href="#register" data-switch="register">立即注册</a></p>
+      </form>
+    </div>
+
+    <div class="panel" id="panel-register" hidden>
+      <form class="form" id="registerForm" autocomplete="on">
+        <label class="field">
+          <span class="field-label">注册名（游戏展示名）</span>
+          <input class="input" type="text" name="nickname" autocomplete="nickname" placeholder="好友看到的名字" required />
+          <span class="field-hint">注册后全局唯一，之后在每款桌游中显示。</span>
+        </label>
+        <label class="field">
+          <span class="field-label">邮箱</span>
+          <input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" required />
+        </label>
+        <div class="field">
+          <label class="field-label" for="regCode">邮箱验证码</label>
+          <div class="field-row">
+            <input class="input" id="regCode" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" required />
+            <button class="btn btn--ghost btn--small" id="sendCode" type="button">发送验证码</button>
+          </div>
+        </div>
+        <label class="field">
+          <span class="field-label">密码</span>
+          <input class="input" type="password" name="password" autocomplete="new-password" placeholder="设置密码" required />
+        </label>
+        <label class="field">
+          <span class="field-label">确认密码</span>
+          <input class="input" type="password" name="confirm" autocomplete="new-password" placeholder="再次输入密码" required />
+        </label>
+        <button class="btn btn--primary btn--block" type="submit">完成注册</button>
+        <p class="switch-hint">注册成功后，请使用邮箱登录</p>
+      </form>
+    </div>
+
+    <p class="legal">继续即表示同意 <a href="#">服务条款</a> 与 <a href="#">隐私政策</a></p>
+    <p class="demo-note">设计稿演示 · 不会发送验证码或提交数据</p>
+  </section>
+</main>
+
+<!-- ================= FOOTER ================= -->
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="footer-brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+      <strong>开桌 · 总入口</strong>
+    </span>
+    <span>© 2026 开桌 · 仅供设计探索演示</span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    try {
+      var saved = localStorage.getItem('hub-theme');
+      if (saved === 'light' || saved === 'dark') root.dataset.theme = saved;
+    } catch (e) {}
+
+    var params = new URLSearchParams(location.search);
+    var qTheme = params.get('theme');
+    if (qTheme === 'light' || qTheme === 'dark') root.dataset.theme = qTheme;
+    if (location.hash === '#light') root.dataset.theme = 'light';
+    if (location.hash === '#dark') root.dataset.theme = 'dark';
+
+    var toggle = document.getElementById('themeToggle');
+    toggle.setAttribute('aria-pressed', String(root.dataset.theme === 'light'));
+    toggle.addEventListener('click', function () {
+      var next = root.dataset.theme === 'light' ? 'dark' : 'light';
+      root.dataset.theme = next;
+      toggle.setAttribute('aria-pressed', String(next === 'light'));
+      try { localStorage.setItem('hub-theme', next); } catch (e) {}
+    });
+
+    var tabs = document.querySelectorAll('[data-tab]');
+    var panels = {
+      login: document.getElementById('panel-login'),
+      register: document.getElementById('panel-register')
+    };
+    function select(name) {
+      tabs.forEach(function (t) {
+        t.setAttribute('aria-pressed', String(t.dataset.tab === name));
+      });
+      Object.keys(panels).forEach(function (k) {
+        panels[k].hidden = k !== name;
+      });
+      try { history.replaceState(null, '', '#' + name); } catch (e) {}
+    }
+    tabs.forEach(function (t) {
+      t.addEventListener('click', function () { select(t.dataset.tab); });
+    });
+    document.querySelectorAll('[data-switch]').forEach(function (a) {
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        select(a.dataset.switch);
+      });
+    });
+    select(location.hash === '#register' ? 'register' : 'login');
+
+    var send = document.getElementById('sendCode');
+    send.addEventListener('click', function () {
+      send.disabled = true;
+      send.textContent = '已发送（演示）';
+      setTimeout(function () {
+        send.disabled = false;
+        send.textContent = '发送验证码';
+      }, 3000);
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', function (e) { e.preventDefault(); });
+    document.getElementById('registerForm').addEventListener('submit', function (e) { e.preventDefault(); });
+  })();
+</script>
+</body>
+</html>

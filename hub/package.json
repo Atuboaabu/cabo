@@ -1,0 +1,11 @@
+{
+  "name": "kaizhuo-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "check": "node --check server.mjs && node --check src/games.js && node --check src/theme.js && node --check src/mock-auth.js && node --check src/mock-auth-service.js && node --check src/auth-api.js && node --check src/auth-service.js && node --check src/toast.js && node --check src/account-nav.js && node --check src/lobby.js && node --check src/auth-page.js",
+    "test": "node --test tests/*.test.js"
+  }
+}

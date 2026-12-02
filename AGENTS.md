@@ -25,26 +25,35 @@
 ## 2. 仓库目录与所有权
 
 ```text
-cabo/
+（仓库根）
 ├── AGENTS.md
-├── backend/                 # 用户实现，AI 默认只读
-│   ├── app/
-│   ├── alembic/
-│   └── tests/
-├── frontend/                # AI 可按任务实现/修改
-├── contracts/               # 共同约定，禁止单方面改动
-│   ├── http-api.md
-│   ├── websocket-events.md
-│   └── game-view.md
-└── docs/
-    ├── game-rules.md        # 游戏规则 Source of Truth
-    ├── domain-model.md
-    └── state-machine.md
+├── hub/                     # 奥乐星球门户：前端 + 门户后端
+└── games/
+    └── cabo/
+        ├── backend/         # 用户实现，AI 默认只读
+        │   ├── app/
+        │   ├── alembic/
+        │   └── tests/
+        ├── frontend/        # AI 可按任务实现/修改
+        ├── contracts/       # 共同约定，禁止单方面改动
+        │   ├── http-api.md
+        │   ├── websocket-events.md
+        │   └── game-view.md
+        └── docs/
+            ├── game-rules.md        # 游戏规则 Source of Truth
+            ├── domain-model.md
+            └── state-machine.md
 ```
 
 目录结构是目标结构，不代表所有目录或文件必须立即存在；按阶段按需建立。
 
-### `backend/`
+### `hub/`
+
+- 奥乐星球门户：静态前端、同源代理 `server.mjs` 与门户后端 `hub/backend`。
+- 门户后端负责账号、会话与游戏目录，按任务授权修改；不受 CABO 核心后端只读约束。
+- 门户前端与游戏前端同样遵守可见性规则，不得展示后端未授权信息。
+
+### `games/cabo/backend/`
 
 - **由用户负责全部核心后端实现**：FastAPI、持久化、Alembic、Domain Model、规则与状态机、Service/Application Layer、事务与并发、隐藏信息、API、WebSocket、Redis、测试等。
 - AI 可读取、分析、解释、提供设计建议、测试场景及只读代码 Review。
@@ -52,14 +61,14 @@ cabo/
 - 不要通过修改测试、迁移或配置文件等间接替用户完成核心后端实现。
 - 当用户提出设计/学习问题时，优先说明问题、约束、取舍、可验证条件；不要直接给出完整可复制的核心后端实现。
 
-### `frontend/`
+### `games/cabo/frontend/`
 
 - AI 可以在用户指派的任务范围内实现、修改、重构和测试前端。
 - 可以使用 Mock Backend，但 **Mock 数据、事件和交互必须遵守已确认的 Contract**。
 - 前端不得自行添加“方便 UI”的游戏字段、权限语义或规则行为。
 - 前端不得通过缓存、推断或展示后端未授权的信息来绕过可见性规则。
 
-### `contracts/`
+### `games/cabo/contracts/`
 
 - `contracts/game-view.md`：每类玩家在不同场景可收到的视图与字段。
 - `contracts/http-api.md`：HTTP Command、请求、响应、错误语义。
@@ -68,7 +77,7 @@ cabo/
 - 发现缺少、矛盾或不足的字段时，先说明使用场景、可见性风险和建议变更；**等待用户明确决定**，再按授权修改。
 - Contract 尚未建立时，不要把临时 Mock 结构伪装成已达成的 Contract；可以先提出契约草案供讨论。
 
-### `docs/game-rules.md`
+### `games/cabo/docs/game-rules.md`
 
 - 这是游戏玩法的唯一权威来源（Source of Truth）。
 - 规则以已提交版本为准，区分原版规则、明确化解释与 House Rules。
@@ -77,7 +86,7 @@ cabo/
 
 ### 其他文档
 
-- `docs/domain-model.md`、`docs/state-machine.md` 等由双方讨论后逐步形成，不预设为最终设计。
+- `games/cabo/docs/domain-model.md`、`games/cabo/docs/state-machine.md` 等由双方讨论后逐步形成，不预设为最终设计。
 - 文档与实现不一致时，先查明是实现缺陷、契约问题还是规则待决；不要自动改写规则掩盖问题。
 
 ## 3. AI 的职责和工作方式
