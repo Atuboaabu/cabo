@@ -46,11 +46,16 @@
 | Playing | Host Kick | 活动 Game Aborted，剔除目标，重置剩余非房主 Ready | Lobby |
 | Playing | Host Disband | 活动 Game Aborted，关闭 Room | Closed |
 | Playing | 普通 Leave（包括房主） | 不合法，不自动转移房主或解散 Room | 不变 |
+| Playing | 全员离线（所有成员均无有效连接） | 冻结时间推进，保留 Game 现场，不应用到期默认动作 | Playing |
+| Playing | 全员离线暂停中，任一成员 10 分钟内重连 | 所有仍有效截止顺延实际暂停时长，Game 继续 | Playing |
+| Playing | 全员离线暂停持续 ≥ 10 分钟 | 活动 Game Aborted，关闭 Room，成员全部退出 | Closed |
 | Closed | Join、Ready、Start 等 | 拒绝 | Closed |
 
 房主不需要 Ready，房主的 Start 即表示开局同意。Lobby 成员 Leave / Kick 后**其他成员 Ready 保留**；Game 正常结束或 Playing Kick 返回 Lobby 则统一重置非房主 Ready。新房主过去的 Ready 不再影响开局条件；其他非房主的 Ready 保留。
 
 未关闭 Room 必须且只能有一个房主。Room Closed 不改写已结束 Game 的参与者、累计或赢家；历史 Game 的参与者集合不会因后续成员移除而改变。Room Playing 必须与当前活动 Game 保持一致。
+
+全员离线暂停是 Playing 内的时间推进事实，不是新增 Room 业务状态值：Room 仍为 Playing，成员、房主与 Game 参与者不变；暂停期间不发生任何到期自动动作，恢复时所有仍有效截止整体顺延实际暂停时长并推送最新权威视图。全员离线持续达到配置阈值（默认 600 秒）时，服务器以解散语义关闭 Room（活动 Game Aborted、无活动 Round 正式得分），成员全部退出；重连端按已关闭处理。房主在对局中的游戏内解散与既有 Host Disband 语义相同。
 
 ## 3. Game 状态机
 
@@ -72,6 +77,8 @@ Game 不设 BetweenRounds / SettlingRound 独立状态；轮次间等待由下�
 | Playing | Round Completed，应用得分及重置后无人超过 100 | Playing；按跨轮顺序创建新 Round 并进入 RoundIntermission 等待（见 §4） |
 | Playing | Round Completed，应用得分及重置后有人超过 100 | Completed；确定赢家 |
 | Playing | 有效的 Playing Kick / Disband | Aborted；终止活动 Round / Turn 与查看权限 |
+| Playing | 全员离线暂停 | 不产生状态迁移；期间不发生超时默认动作，牌局现场保留 |
+| Playing | 全员离线持续 ≥ 10 分钟 | Aborted；无赢家 |
 | Completed / Aborted | 后续继续、覆盖正常终局 | 拒绝 |
 
 ### 3.3 已完成 Round 的严格推进顺序（SM-G2 / SM-G3）
@@ -145,7 +152,7 @@ FinalTurns 是独立状态；不建立 EndingPending。抽牌堆是否为空是�
 
 ### 4.3 InitialReveal
 
-每轮重新洗牌、每人发四张背面牌；每人最多秘密查看两张**不同位置**的初始牌。全员共享本轮绝对 45 秒，自 RoundIntermission 结束、Round 正式开始时刻起计（首轮自开局起计）；确认两张配额不自动个人 End。可提前结束（剩余机会作废），仍有未看机会时应提示二次确认；确认提示不暂停时限。断线不结束或重置机会。全部成员初始查看流程终结前不得创建首个 Turn，超时不表示实际看满两张。
+每轮重新洗牌、每人发四张背面牌；每人最多秘密查看两张**不同位置**的初始牌。全员共享本轮绝对 45 秒，自 RoundIntermission 结束、Round 正式开始时刻起计（首轮自开局起计）；确认两张配额不自动个人 End。可提前结束（剩余机会作废），仍有未看机会时应提示二次确认；确认提示不暂停时限。单人断线不结束或重置机会；全员离线暂停时按 §2 冻结并顺延。全部成员初始查看流程终结前不得创建首个 Turn，超时不表示实际看满两张。
 
 ### 4.4 CABO 与 FinalTurns
 
@@ -240,7 +247,7 @@ Turn 不自行创建下一 Turn、决定 Round End 或结算 Game 得分。断�
 
 ### 5.6 时限与超时兜底
 
-每个 Turn 自 Round 正式授予行动权起最长 **90 秒**；断线不暂停也不重置。服务器权威判断截止时间，前端计时仅供显示。
+每个 Turn 自 Round 正式授予行动权起最长 **90 秒**；单人断线不暂停也不重置；全员离线暂停时按 §2 冻结并顺延。服务器权威判断截止时间，前端计时仅供显示。
 
 | 当前条件 | 到期默认行为 |
 | --- | --- |
@@ -323,7 +330,7 @@ Temporary Reveal 是特定步骤授予特定查看者、特定 Card 的限时权
 | SM27 | Round Completed 后 30 秒内未全员表示 | 下一 Round 停在 RoundIntermission；不创建 Turn、不启动 45/90 秒 |
 | SM28 | RoundIntermission 中全员依次表示进入下一轮 | 立即开始 InitialReveal，自此刻起算共享 45 秒 |
 | SM29 | RoundIntermission 30 秒到期仍有人未表示 | 自动开始下一轮；未表示者不获补偿时间 |
-| SM30 | RoundIntermission 中玩家断线重连，或表示后断线 | 已表示状态保留；30 秒不暂停、不重置 |
+| SM30 | RoundIntermission 中玩家断线重连，或表示后断线 | 已表示状态保留；30 秒不因单人断线暂停或重置（全员离线暂停除外） |
 | SM31 | 最后一人表示与 30 秒到期在边界竞争 | 服务器唯一裁决，只开始一次，不重复创建 Round/Turn |
 
 ## 9. 明确保留的待决边界

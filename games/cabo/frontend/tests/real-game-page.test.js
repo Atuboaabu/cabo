@@ -221,6 +221,22 @@ test('ChooseAction renders no action panel or bottom bar, and utilities live in 
  assert.ok(!html.includes('仅从抽牌堆抽到并弃掉时发动'));
 });
 
+test('The host gets a disband action in the more menu',()=>{
+ const html=realGameMarkup(state(),{isHost:true});
+ assert.ok(html.includes('data-action="realGameDisband">解散房间'),'the host menu offers disband');
+ assert.ok(html.indexOf('data-action="realGameResult"')<html.indexOf('data-action="realGameDisband"'),
+  'disband sits after the result action');
+ assert.ok(html.indexOf('data-action="realGameDisband"')<html.indexOf('data-action="realGameBack"'),
+  'disband sits before the plain back action');
+ assert.ok(html.includes('class="menu-item danger"'),'disband uses the danger treatment');
+});
+
+test('Non-hosts cannot see the disband action',()=>{
+ const html=realGameMarkup(state());
+ assert.ok(!html.includes('realGameDisband'),'the action is absent without the host flag');
+ assert.ok(!html.includes('解散房间'));
+});
+
 test('A dropped realtime connection surfaces in the header and inside the menu',()=>{
  const html=realGameMarkup(state({wsConnected:false}));
  assert.ok(html.includes('class="conn-warning"'),'the header warns only when the socket is down');

@@ -428,10 +428,12 @@ export function realGameMarkup(s,ui={}){
  const caboButton=canCallCabo?'<button type="button" class="gold small" data-action="realGameCallCabo" aria-label="呼叫 CABO，进入最后行动"'+
   (locked||turnExpired?' disabled':'')+' title="呼叫 CABO 后本局进入最后行动">呼叫 CABO</button>':'';
  const connWarning=!s.wsConnected?'<span class="conn-warning" role="status">● 未连接</span>':'';
+ const gameDisband=ui.isHost===true?'<button type="button" class="menu-item danger" data-action="realGameDisband">解散房间</button>':'';
  const gameMenu='<details class="game-menu"><summary aria-label="更多游戏操作" title="更多游戏操作">更多</summary><div class="game-menu-panel">'+
   '<span class="menu-connection '+(s.wsConnected?'connected':'disconnected')+'">● '+(s.wsConnected?'实时连接正常':'实时连接已断开')+'</span>'+
   '<button type="button" class="menu-item" data-action="realGameRefresh">同步状态</button>'+
   '<button type="button" class="menu-item" data-action="realGameResult">查看结果</button>'+
+  gameDisband+
   '<button type="button" class="menu-item" data-action="realGameBack">返回账号</button>'+
   '</div></details>';
  const timer=intermission?timeText(s.readyRemainingSeconds):initial?timeText(s.remainingSeconds):s.turnRemainingSeconds!=null?timeText(s.turnRemainingSeconds):'—';

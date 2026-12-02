@@ -1,4 +1,5 @@
 import secrets
+from dataclasses import dataclass
 from typing import Callable, TypeVar
 from uuid import UUID
 from sqlalchemy.orm import Session
@@ -14,6 +15,10 @@ from app.schemas import (ROOM_CODE_ALPHABET, RoomMemberView, RoomView,
 from app.exc import exceptions
 from app.services import auth
 from app.database import engine
+from app.config import settings
+
+ACTIVE_GAME_ROUND_STATES = ("RoundIntermission", "InitialReveal", "Playing",
+                            "FinalTurns", "Settling")
 
 def generate_room_code() -> str:
     return "".join(
@@ -551,6 +556,232 @@ def execute_disband_room(
         )
 
     return run_room_management_with_retry(operation)
+
+@dataclass(frozen=True)
+class RoomResumeResult:
+    status: str  # "Unchanged" | "Resumed" | "Dissolved"
+    game_session_id: UUID | None = None
+    state_revision: int | None = None
+
+@dataclass(frozen=True)
+class AbandonedRoomDissolveResult:
+    dissolved: bool
+    game_session_id: UUID | None = None
+    state_revision: int | None = None
+
+def _shift_active_game_deadlines(
+    session: Session,
+    game_session: GameSession,
+    delta,
+)->None:
+    active_turns = session.execute(
+        select(GameTurn).where(
+            GameTurn.game_session_id == game_session.id,
+            GameTurn.ended_at.is_(None)
+        ).with_for_update()
+    ).scalars().all()
+    for game_turn in active_turns:
+        game_turn.deadline_at = game_turn.deadline_at + delta
+
+    session.execute(
+        update(GameTurnAbility).where(
+            GameTurnAbility.game_session_id == game_session.id,
+            GameTurnAbility.ended_at.is_(None)
+        ).values(
+            ability_deadline_at=(
+                GameTurnAbility.ability_deadline_at + delta
+            )
+        )
+    )
+
+    active_rounds = session.execute(
+        select(GameRound).where(
+            GameRound.game_session_id == game_session.id,
+            GameRound.state.in_(ACTIVE_GAME_ROUND_STATES)
+        ).with_for_update()
+    ).scalars().all()
+    for game_round in active_rounds:
+        if game_round.initial_peek_deadline_at is not None:
+            game_round.initial_peek_deadline_at = (
+                game_round.initial_peek_deadline_at + delta
+            )
+        if game_round.ready_deadline_at is not None:
+            game_round.ready_deadline_at = (
+                game_round.ready_deadline_at + delta
+            )
+
+def mark_room_all_offline(
+    session: Session,
+    room_id: UUID,
+)->bool:
+    try:
+        room = session.execute(
+            select(Room).where(
+                Room.id == room_id
+            ).with_for_update()
+        ).scalar_one_or_none()
+
+        if (room is None
+            or room.state not in ("Lobby", "Playing")
+            or room.all_offline_since is not None):
+            session.commit()
+            return False
+
+        active_member_count = session.execute(
+            select(func.count()).select_from(RoomMember).where(
+                RoomMember.room_id == room.id,
+                RoomMember.left_at.is_(None)
+            )
+        ).scalar_one()
+        if active_member_count == 0:
+            session.commit()
+            return False
+
+        room.all_offline_since = datetime.now(timezone.utc)
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+
+# Called when a member reconnects a paused Room. The pause duration is added
+# back to every live deadline so the game resumes with the remaining time it
+# had when the last member disconnected; a Room paused past the dissolve
+# limit is dissolved instead of resumed.
+def resume_room_after_offline(
+    session: Session,
+    room_id: UUID,
+)->RoomResumeResult:
+    try:
+        room = session.execute(
+            select(Room).where(
+                Room.id == room_id
+            ).with_for_update()
+        ).scalar_one_or_none()
+
+        if (room is None
+            or room.state not in ("Lobby", "Playing")
+            or room.all_offline_since is None):
+            session.commit()
+            return RoomResumeResult(status="Unchanged")
+
+        now = datetime.now(timezone.utc)
+        paused_for = now - room.all_offline_since
+
+        if (paused_for.total_seconds()
+            >= settings.room_offline_dissolve_seconds):
+            aborted_game: tuple[UUID, int] | None = None
+            if room.state == "Playing":
+                aborted_game = _abort_active_game(session, room)
+            _close_room(session, room)
+            room.all_offline_since = None
+            session.commit()
+            if aborted_game is None:
+                return RoomResumeResult(status="Dissolved")
+            return RoomResumeResult(
+                status="Dissolved",
+                game_session_id=aborted_game[0],
+                state_revision=aborted_game[1],
+            )
+
+        resumed_game: tuple[UUID, int] | None = None
+        if room.state == "Playing":
+            game_session = session.execute(
+                select(GameSession).where(
+                    GameSession.room_id == room.id,
+                    GameSession.state == "Playing"
+                ).with_for_update()
+            ).scalar_one_or_none()
+            if game_session is not None:
+                _shift_active_game_deadlines(
+                    session,
+                    game_session,
+                    paused_for
+                )
+                game_session.state_revision += 1
+                resumed_game = (
+                    game_session.id,
+                    game_session.state_revision
+                )
+
+        room.all_offline_since = None
+        session.commit()
+        if resumed_game is None:
+            return RoomResumeResult(status="Resumed")
+        return RoomResumeResult(
+            status="Resumed",
+            game_session_id=resumed_game[0],
+            state_revision=resumed_game[1],
+        )
+    except Exception:
+        session.rollback()
+        raise
+
+# Re-checks the cutoff inside the locked transaction so a reconnect that
+# resumed the Room first wins over the sweep.
+def dissolve_abandoned_room(
+    session: Session,
+    room_id: UUID,
+    cutoff: datetime,
+)->AbandonedRoomDissolveResult:
+    try:
+        room = session.execute(
+            select(Room).where(
+                Room.id == room_id
+            ).with_for_update()
+        ).scalar_one_or_none()
+
+        if (room is None
+            or room.state not in ("Lobby", "Playing")
+            or room.all_offline_since is None
+            or room.all_offline_since > cutoff):
+            session.commit()
+            return AbandonedRoomDissolveResult(dissolved=False)
+
+        aborted_game: tuple[UUID, int] | None = None
+        if room.state == "Playing":
+            aborted_game = _abort_active_game(session, room)
+
+        _close_room(session, room)
+        room.all_offline_since = None
+        session.commit()
+
+        if aborted_game is None:
+            return AbandonedRoomDissolveResult(dissolved=True)
+        return AbandonedRoomDissolveResult(
+            dissolved=True,
+            game_session_id=aborted_game[0],
+            state_revision=aborted_game[1],
+        )
+    except Exception:
+        session.rollback()
+        raise
+
+def execute_mark_room_all_offline(
+    room_id: UUID,
+)->bool:
+    return run_room_management_with_retry(
+        lambda session: mark_room_all_offline(session, room_id)
+    )
+
+def execute_resume_room_after_offline(
+    room_id: UUID,
+)->RoomResumeResult:
+    return run_room_management_with_retry(
+        lambda session: resume_room_after_offline(session, room_id)
+    )
+
+def execute_dissolve_abandoned_room(
+    room_id: UUID,
+    cutoff: datetime,
+)->AbandonedRoomDissolveResult:
+    return run_room_management_with_retry(
+        lambda session: dissolve_abandoned_room(
+            session,
+            room_id,
+            cutoff
+        )
+    )
 
 def get_room_info(
     session: Session,

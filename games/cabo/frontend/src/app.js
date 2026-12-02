@@ -345,6 +345,28 @@ async function returnToRoomAfterGame(){
   render();
  }
 }
+// The host dissolves the Room from the in-game menu. The Room API is the same
+// endpoint used in the Lobby; during Playing the Room View is stale, so the
+// call is made directly instead of through the Lobby-only room state guard.
+async function disbandGameRoom(){
+ if(realAuthState!=='authenticated'||screen!=='real-game')return;
+ const roomId=realRooms.state.roomId;
+ if(!roomId){notice='✕ 无法确认当前房间，解散未执行。';render();return;}
+ try{
+  await createRoomApi().disbandRoom(roomId);
+ }catch(error){
+  notice='✕ 解散房间失败：'+(error?.message||'请稍后重试。');
+  render();
+  return;
+ }
+ if(screen!=='real-game')return;
+ realGames.reset();
+ realRooms.reset({confirmedEmpty:true});
+ screen='real-account';bootStage=null;
+ notice='✓ 房间已解散，所有成员已退出。';
+ render();
+ await refreshCurrentRoomAfterGame();
+}
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roomStateLabel=state=>({Lobby:'等待开始',Playing:'游戏进行中'}[state]||state);
 const btn=(label,action,kind='outline',disabled=false)=>'<button type="button" class="'+kind+'" data-action="'+esc(action)+'" '+(disabled?'disabled':'')+'>'+esc(label)+'</button>';
@@ -585,7 +607,8 @@ function render(){
   const showReveal=syncRevealUi(realGames.state);
   const showPick=syncPickUi(realGames.state);
   const showPlacement=syncPlacementUi(realGames.state);
-  root.innerHTML=shell(realGameMarkup(realGames.state,{showDrawnCard,showReveal,showPick,showPlacement}),'game-main');
+  root.innerHTML=shell(realGameMarkup(realGames.state,{showDrawnCard,showReveal,showPick,showPlacement,
+   isHost:!!(realAccount&&realRooms.state.view&&realRooms.state.view.host_account_id===realAccount.id)}),'game-main');
   syncGameDrawnDialog();syncGameRevealDialog();syncGamePickDialog();syncGamePlacementDialog();syncGameConfirmDialog();return;
  }
  if(realAuthState==='checking'){root.innerHTML=realAuthLoading();return;}
@@ -730,6 +753,17 @@ root.addEventListener('click',e=>{
     onApprove:()=>{
      if(realGames.state.context?.legal_actions.includes('CallCabo'))void realGames.callCabo();
     }
+   },el);
+   return;
+  }
+  if(a==='realGameDisband'){
+   if(realRooms.state.view?.host_account_id!==realAccount?.id)return;
+   openGameConfirm({
+    title:'解散房间',
+    message:'解散后所有成员将退出房间，当前对局立即中止且无法恢复。确定解散吗？',
+    confirmLabel:'解散房间',
+    danger:true,
+    onApprove:()=>{void disbandGameRoom();}
    },el);
    return;
   }

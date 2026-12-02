@@ -82,6 +82,20 @@ class RoomConnectionManager:
 
         if not connection_dict:
             self.connections.pop(room_id, None)
+
+    async def has_authorized_connections(
+        self,
+        room_id: UUID
+    )->bool:
+        lock = self.get_room_lock(room_id)
+        async with lock:
+            connection_dict = self.connections.get(room_id)
+            if connection_dict is None:
+                return False
+            return any(
+                connection.authorized
+                for connection in connection_dict.values()
+            )
     
     async def disconnect(
         self,
@@ -268,6 +282,20 @@ class GameConnectionManager:
 
         if not connection_dict:
             self.connections.pop(game_session_id, None)
+
+    async def has_authorized_connections(
+        self,
+        game_session_id: UUID
+    )->bool:
+        lock = self.get_game_lock(game_session_id)
+        async with lock:
+            connection_dict = self.connections.get(game_session_id)
+            if connection_dict is None:
+                return False
+            return any(
+                connection.authorized
+                for connection in connection_dict.values()
+            )
     
     async def disconnect(
         self,

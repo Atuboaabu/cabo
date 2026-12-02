@@ -809,6 +809,8 @@ input::placeholder{color:#7d867b}
 .menu-connection.disconnected{color:#a34b3c}
 .game-menu-panel .menu-item{min-height:38px;padding:8px 12px;border:1px solid #c6ad7d;border-radius:10px;background:#fffaf0;color:var(--cabo-ink-deep);font:700 12px system-ui,sans-serif;text-align:left}
 .game-menu-panel .menu-item:hover{background:#f6e9d2}
+.game-menu-panel .menu-item.danger{color:#8d3b30;border-color:#c58d76;background:#fdf1e4}
+.game-menu-panel .menu-item.danger:hover{background:#f8e0cd}
 .result-card,.result-panel{
  color:var(--cabo-ink);
  background:linear-gradient(145deg,var(--cabo-ivory-hi),#f0e3cb);

@@ -38,6 +38,11 @@ class Room(Base):
         nullable=False
     )
 
+    all_offline_since: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

@@ -27,6 +27,10 @@ class Setting(BaseSettings):
         default=100,
         gt=0
     )
+    room_offline_dissolve_seconds: int = Field(
+        default=600,
+        gt=0
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",

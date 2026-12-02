@@ -61,7 +61,7 @@
 | R06 | Last **Main** DrawPile >=3 Mismatch | 正常主抽恰好最后一张、>=3 旧目标、实际非全同值 | 原子翻开目标旧牌、主牌弃入 DiscardPile、**无主牌或罚牌插入**、Round Score 特别 +10；Turn Completed→Settling | 不满足全条件不得套 +10；无需左右方向可选 | Pub 已提交旧牌与弃牌、最终结算时显示 +10 依据 | Kamikaze 覆盖该 +10；接管不可回滚；与 R07 区分 |
 | R07 | Penalty DrawPile Takes Last Card | 主抽后尚余最后一张，>=3 目标失败、罚牌取最后一张 | 旧目标翻开、主牌与罚牌按各自方向正常入列，Turn Completed→Settling | 不触发 R06 +10 | Pub 已提交牌列结果；Priv 罚牌不读 | 牌堆耗尽只在当前 Turn 完成后 Settling |
 | R08 | Turn Deadline During Frozen Replace（服务器） | 原 90s 截止，正式冻结 Replace 仍有合法未决放置 | 成功默认最左选中旧位；失败新牌/罚牌未定方向各左；原子提交后 Turn Completed | 不撤销冻结，不改已选方向；如 Game Aborted 先成立，则不能正常提交 | Pub 提交后的最终事实；Priv 未授权罚牌不公开 | 一次完整提交；Round 依 DrawPile 是否空/CABO 状态推进 |
-| R09 | Turn Deadline No Selection（服务器） | AwaitingAction 或主牌处理中且无已冻结领域效果 | AwaitingAction：可抽主牌则抽取并弃置；DrawPile 主牌待决：弃置无能力；DiscardPile 待决：最左单牌 Replace | 非法默认不得选择 CABO / 隐藏值策略优化 | Pub 实际正式默认的公开事实；Priv 已终结 | 90s 不因断线/升级延长；与提前 Accepted 的操作唯一竞争 |
+| R09 | Turn Deadline No Selection（服务器） | AwaitingAction 或主牌处理中且无已冻结领域效果 | AwaitingAction：可抽主牌则抽取并弃置；DrawPile 主牌待决：弃置无能力；DiscardPile 待决：最左单牌 Replace | 非法默认不得选择 CABO / 隐藏值策略优化 | Pub 实际正式默认的公开事实；Priv 已终结 | 90s 不因单人断线/升级延长；全员离线暂停期间冻结并按实际暂停顺延（见 A14） |
 
 ## E. Round、Game、管理并发及连接自动动作
 
@@ -80,6 +80,8 @@
 | A11 | Client result receipt ACK | 原接收连接可信确认，绑定 Request Identity + 对应 Result | 记录原协议层接收事实；与领域效果无关 | 无 ACK 表示未知；不能把发送成功当收到；迟到 ACK 不重新授权 C1 | 非公共确认；不改变 Pub/Priv | 重复 ACK 幂等，不影响 Command 结局 |
 | A12 | Completed Game historic result lookup | 原 Game Participant、Game Completed、正式终局结果仍在专门保留期限 | 返回正式最终成绩、Kamikaze/100 reset/Winner 等允许的终局数据 | 新 Room 成员无自动访问；Aborted Game 不伪造 Completed；期限过后不承诺查询 | 授权历史结算；不返回 Peek/Spy 旧秘密或事件回放 | 不重算、不改写 Game 终局，跨 Game 权限独立 |
 | A13 | View/Event/Context recovery | 原 Player 鉴权、适用 Game/Lobby 身份、当前语义兼容 | 最新权威 View，仍合法 Decision Context/私人结果；Event 可独立通知 | 不兼容必需语义停止相关操作、引导升级；Event 不保证完整回放 | View 权威；Event 不含隐藏值；私有 grant 严格截止 | 旧事件/旧 Context/旧 Lobby 通知不覆盖较新 View |
+| A14 | All-members-offline pause（服务器） | Room 内所有成员均无有效连接（Room 与 Game 通道合计） | 冻结 Turn / 能力 / 轮次等待截止，不执行到期默认动作，保留牌局现场 | 10 分钟内任一成员重连：仍有效截止整体顺延实际暂停时长、状态修订号递增、推送最新权威视图 | Pub 无新增事件类型；恢复后 `game.changed` / `room.changed` 携带最新视图；Priv 无变化 | 暂停期间不产生超时转换；恢复只发生一次 |
+| A15 | Abandoned room auto-dissolve（服务器） | 全员离线持续 ≥ `room_offline_dissolve_seconds`（默认 600s） | 活动 Game Aborted（无活动 Round 得分）、Room Closed、成员退出 | 阈值内重连先正式成立则不解散；已 Completed Game 不改写 | Pub Game Aborted / Room Closed，不泄漏牌值；重连端 1008 后经权威查询跳转 | 与重连竞态只允许一个结果；解散幂等 |
 
 ## F. 逐场景验收用例：具象输入与唯一预期
 
@@ -131,6 +133,7 @@
 | F42 | RoundIntermission 30 秒到期仍有人未表示 | 自动开始下一轮；未表示者无补偿时间，不重复开始 | 通过 |
 | F43 | 最后一人表示与 30 秒到期在边界竞争 | 唯一裁决只开始一次；不重复创建 Round/Turn | 通过 |
 | F44 | 等待期提交普通抽牌/替换/能力命令 | Rejected `ROUND_INTERMISSION`；无领域效果、不消耗倒计时 | 通过 |
+| F45 | Game Playing 中房主通过游戏内菜单解散 | 活动 Game Aborted、Room Closed，所有成员退出；其他成员收到关闭通知 | 通过 |
 
 ## G. 冻结验收签收表
 

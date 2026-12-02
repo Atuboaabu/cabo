@@ -6,6 +6,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config import settings
 from app.services import room
 from app.websocket.manager import room_manager
+from app.websocket.presence import presence
 
 logger = getLogger(__name__)
 
@@ -84,6 +85,10 @@ async def room_websocket(
         if not await room_manager.authorize(room_id, websocket):
             await websocket.close(code=1008)
             return
+
+        if await presence.member_connected(room_id) == "Dissolved":
+            await websocket.close(code=1008)
+            return
     
         while True:
             await websocket.receive_text()
@@ -96,3 +101,4 @@ async def room_websocket(
             room_id,
             websocket
         )
+        await presence.member_disconnected(room_id)
