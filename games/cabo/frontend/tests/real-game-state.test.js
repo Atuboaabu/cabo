@@ -174,6 +174,24 @@ test('Duplicate game.changed revisions stop refreshing after the first apply',as
  assert.equal(logs.game,2,'a newer revision still refreshes');
 });
 
+test('A game.swapped notice is transient, deduplicated, and never state',async()=>{
+ const {games,sockets,fire}=harness({fakeTimers:true});
+ await games.enter(game,room);
+ assert.equal(sockets.length,1);
+ assert.equal(games.state.swapNotice,null);
+ sockets[0].onSwapped(game,{actorAccountId:bob,ownPosition:1,otherOwnerAccountId:me,
+  otherPosition:0,revision:9});
+ assert.equal(games.state.swapNotice.actorAccountId,bob);
+ assert.equal(games.state.swapNotice.ownPosition,1);
+ assert.equal(games.state.swapNotice.otherPosition,0);
+ // A redelivered event with the same revision must not restart the notice.
+ sockets[0].onSwapped(game,{actorAccountId:bob,ownPosition:2,otherOwnerAccountId:me,
+  otherPosition:1,revision:9});
+ assert.equal(games.state.swapNotice.ownPosition,1);
+ for(let tick=0;tick<30&&games.state.swapNotice;tick++){if(!(await fire()))break;}
+ assert.equal(games.state.swapNotice,null,'the notice dismisses itself');
+});
+
 test('A command response revision already applied by game.changed skips the reread',async()=>{
  const responses={callCabo:{status:'Accepted',replayed:false,reason:null,state_revision:4}};
  const {games,logs}=harness({commandResponses:responses});

@@ -811,22 +811,31 @@ input::placeholder{color:#7d867b}
 .modal-note{margin:0;color:#6a5b45;font:13px/1.6 system-ui,sans-serif}
 .confirm-modal .modal-note{margin:2px 0 20px;color:#3f4a41;font-size:14px}
 .modal-alert{margin:0;padding:8px 10px;border:1px solid #c98d80;border-radius:10px;background:var(--cabo-red-soft);color:var(--cabo-red-deep);font:13px/1.5 system-ui,sans-serif}
-.pick-modal .pick-list,.placement-modal .pick-list{margin:18px 0}
-.pick-list{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.pick-modal .pick-list,.placement-modal .pick-list{margin:0 0 10px}
+.pick-list{list-style:none;padding:0;margin:0;display:grid;gap:6px}
 .pick-list li{
- padding:10px 12px;
+ padding:7px 10px;
  border:1px dashed #c6ad7d;
- border-radius:12px;
+ border-radius:10px;
  background:#fff7e6;
  color:var(--cabo-ink-deep);
- font:700 14px/1.5 system-ui,sans-serif;
+ font:700 13px/1.45 system-ui,sans-serif;
 }
+.pick-modal .modal-alert,.placement-modal .modal-alert{margin:0 0 10px}
 .game-meta .cabo-action{flex:none;white-space:nowrap}
 .game-meta .cabo-action[disabled]{background:rgba(255,248,232,.05);border-color:rgba(232,203,136,.28);color:var(--cabo-cream-muted)}
 .real-table .table-zone{position:relative}
 .final-turn-banner{position:absolute;top:-16px;left:50%;transform:translateX(-50%);z-index:4;width:max-content;max-width:min(640px,calc(100% - 24px));padding:6px 16px;border:1px solid var(--cabo-line-strong);border-radius:999px;background:linear-gradient(150deg,rgba(9,38,29,.96),rgba(4,22,16,.96));box-shadow:0 8px 22px rgba(2,12,9,.45),inset 0 1px 0 rgba(255,255,255,.05);color:var(--cabo-cream);font:11px/1.5 system-ui,sans-serif;text-align:center;pointer-events:none}
+/* The swap notice is a one-shot public event, so it floats over the felt's
+   bottom edge (out of document flow) and never changes the table height. */
+.swap-notice{position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);z-index:4;width:max-content;max-width:min(640px,calc(100% - 24px));padding:6px 16px;border:1px solid var(--cabo-line-strong);border-radius:999px;background:linear-gradient(150deg,rgba(9,38,29,.97),rgba(4,22,16,.97));box-shadow:0 10px 26px rgba(2,12,9,.5),inset 0 1px 0 rgba(255,255,255,.05);color:var(--cabo-cream);font:11px/1.5 system-ui,sans-serif;text-align:center;pointer-events:none;animation:swap-notice-in .18s ease-out}
+@keyframes swap-notice-in{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
 @media(max-width:560px){
  .final-turn-banner{max-width:calc(100% - 12px);padding:5px 12px;font-size:10px;line-height:1.5;border-radius:14px}
+ .swap-notice{max-width:calc(100% - 12px);padding:5px 12px;font-size:10px;line-height:1.5;border-radius:14px}
+}
+@media(prefers-reduced-motion:reduce){
+ .swap-notice{animation:none}
 }
 .conn-warning{font:700 12px system-ui,sans-serif;color:#f0b49c;border:1px solid rgba(240,180,156,.45);border-radius:999px;padding:7px 11px;white-space:nowrap}
 .game-menu{position:relative}
@@ -870,9 +879,10 @@ input::placeholder{color:#7d867b}
 .real-table .playing-card.peek-confirmed{border-color:#79b88b;box-shadow:2px 4px 6px rgba(0,0,0,.4),inset 0 0 0 2px rgba(47,109,77,.3)}
 .real-table .playing-card.peek-confirmed::after{background:#2f6d4d;border-color:#9fdfa8;color:#fff8e3}
 /* Swap picks must read as chosen, not merely selectable: the .selectable rules
-   out-specify the base .selected style, so restate it scoped to the felt. Gold
-   marks your card, ice marks the opponent's; the badge carries the same
-   meaning for anyone who cannot rely on colour. */
+   out-specify the base .selected style, so restate it scoped to the felt. Both
+   picks stay in the brass tone; your card gets a solid ring and the opponent's
+   a dashed outline, echoing a revealed Spy target. The badge glyph (己/对)
+   carries the same meaning for anyone who cannot rely on colour. */
 .real-table .playing-card.selected,
 .real-table .playing-card.selected:hover{
  border-color:#ffd77a;
@@ -881,10 +891,27 @@ input::placeholder{color:#7d867b}
 }
 .real-table .playing-card.selected-other,
 .real-table .playing-card.selected-other:hover{
- border-color:#8fdcf0;
- box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 0 2px #0b2c22,0 0 0 5px #8fdcf0,0 0 24px rgba(143,220,240,.7);
+ border-color:#ffd77a;
+ box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 0 2px #0b2c22,0 0 20px rgba(255,215,122,.5);
+ outline:2px dashed #e8c67a;
+ outline-offset:5px;
 }
 .real-table .playing-card.selected:focus-visible{outline:3px solid #fff2c8;outline-offset:3px}
+/* Both swap endpoints pulse briefly while the public notice is up, so the
+   movement is readable without shifting anything on the table. */
+.real-table .playing-card.swap-flash{
+ outline:2px dashed rgba(255,215,122,.95);
+ outline-offset:5px;
+ box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 18px rgba(255,215,122,.6);
+ animation:swap-flash 1.1s ease-in-out 3;
+}
+@keyframes swap-flash{
+ 0%,100%{box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 6px rgba(255,215,122,.25)}
+ 50%{box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 24px rgba(255,215,122,.9)}
+}
+@media(prefers-reduced-motion:reduce){
+ .real-table .playing-card.swap-flash{animation:none}
+}
 .real-table .playing-card .pick-badge{
  position:absolute;
  top:3px;
@@ -903,40 +930,60 @@ input::placeholder{color:#7d867b}
  box-shadow:0 2px 6px rgba(0,0,0,.5);
  pointer-events:none;
 }
-.real-table .playing-card.selected-other .pick-badge{border-color:#d7f6ff;background:#0d5d74}
 .mini-hand .playing-card .pick-badge{top:2px;right:2px;min-width:14px;height:14px;padding:0 1px;border-width:1px;font-size:9px}
+/* Compact action dialogs: the card preview sits beside the copy instead of
+   stacking above three full-width buttons, keeping the dialog short even on
+   a phone. Values still live only in the visible card face. */
 .drawn-card-modal{
- display:flex;
- flex-direction:column;
+ display:grid;
+ grid-template-columns:auto minmax(0,1fr);
  align-items:center;
- gap:10px;
- width:min(340px,100%);
- padding:22px 22px 20px;
- text-align:center;
+ gap:14px 16px;
+ width:min(440px,100%);
+ padding:16px 18px;
+ text-align:left;
  color:var(--cabo-cream);
  background:linear-gradient(165deg,#10493a 0%,#0a362a 55%,#07291f 100%);
  border:2px solid rgba(232,203,136,.55);
- border-radius:20px;
+ border-radius:18px;
  box-shadow:0 30px 80px rgba(0,0,0,.6),inset 0 0 0 1px rgba(232,203,136,.16);
 }
-.drawn-card-modal h2{margin:0;color:#fff4dc;font-size:20px;line-height:1.3}
-.drawn-card-stage{display:flex;justify-content:center;padding:4px 0}
-.drawn-card-modal .button-row{width:100%;flex-direction:column;align-items:stretch;justify-content:center;gap:8px;margin-top:2px}
-.drawn-card-modal .button-row button{width:100%;min-height:44px}
+.drawn-card-modal h2{margin:0 0 10px;color:#fff4dc;font-size:18px;line-height:1.3}
+.drawn-card-stage{display:flex;justify-content:center}
+.drawn-card-modal .button-row{width:100%;flex-direction:column;align-items:stretch;justify-content:center;gap:7px;margin:0}
+.drawn-card-modal .button-row button{width:100%;min-height:40px;padding:8px 12px;font-size:13px;border-radius:10px}
 .drawn-card-face{
- width:152px;height:226px;gap:0;
- border-width:3px;border-color:#ecd9ae;
- box-shadow:0 16px 34px rgba(0,0,0,.5),inset 0 0 0 2px rgba(138,99,46,.25);
+ width:112px;height:168px;gap:0;
+ border-width:2px;border-color:#ecd9ae;
+ box-shadow:0 14px 30px rgba(0,0,0,.5),inset 0 0 0 2px rgba(138,99,46,.25);
 }
-.drawn-card-number{font-weight:700;font-size:64px;line-height:1}
-.drawn-card-ability{margin-top:8px;font:800 17px/1 system-ui,sans-serif;letter-spacing:.22em;color:#8a632e;text-transform:uppercase}
-.reveal-target{margin:0;color:#e8dabf;font:700 13px/1.5 system-ui,sans-serif;letter-spacing:.04em}
+.drawn-card-number{font-weight:700;font-size:44px;line-height:1}
+.drawn-card-ability{margin-top:6px;font:800 13px/1 system-ui,sans-serif;letter-spacing:.18em;color:#8a632e;text-transform:uppercase}
+.reveal-target{margin:0 0 6px;color:#e8dabf;font:700 12px/1.5 system-ui,sans-serif;letter-spacing:.03em}
+.reveal-modal .modal-note{margin:0 0 10px;color:#d8c7a6;font:12px/1.55 system-ui,sans-serif}
+.reveal-modal .modal-alert{margin:0 0 10px}
+.reveal-modal.pending{grid-template-columns:minmax(0,1fr)}
+.pick-modal{width:min(420px,100%);padding:18px 18px 16px}
+.pick-modal h2,.placement-modal h2{margin:0 0 10px;font-size:19px;line-height:1.3}
+.pick-modal .modal-note,.placement-modal .modal-note{margin:0 0 12px;color:#5c5140;font:12px/1.55 system-ui,sans-serif}
+.placement-modal{width:min(400px,100%);padding:18px 18px 16px}
+/* The quiet tone is designed for the dark felt; on the ivory modal it would be
+   cream-on-cream, so the deferred choice uses a readable secondary style. */
+.placement-modal .button-row .quiet{background:#fdf6e8;border-color:rgba(117,81,31,.42);color:var(--cabo-ink)}
+.pick-modal .button-row,.placement-modal .button-row{gap:8px}
+.pick-modal .button-row .primary,.pick-modal .button-row .outline,
+.placement-modal .button-row .primary,.placement-modal .button-row .outline,
+.placement-modal .button-row .quiet{min-height:40px;padding:8px 14px;font-size:13px;border-radius:10px}
 @media(max-width:560px){
- .drawn-card-modal{width:min(300px,100%);padding:18px 16px 16px}
- .drawn-card-face{width:128px;height:190px}
- .drawn-card-number{font-size:50px}
- .drawn-card-ability{font-size:15px}
- .reveal-modal{width:min(320px,100%)}
+ .drawn-card-modal{width:min(360px,100%);gap:12px;padding:14px;border-radius:16px}
+ .drawn-card-modal h2{font-size:16px;margin-bottom:8px}
+ .drawn-card-modal .button-row button{min-height:40px;padding:7px 10px;font-size:12px}
+ .drawn-card-face{width:92px;height:138px}
+ .drawn-card-number{font-size:36px}
+ .drawn-card-ability{font-size:11px}
+ .reveal-modal{width:min(360px,100%)}
+ .pick-modal,.placement-modal{width:min(400px,100%);padding:16px 14px 14px}
+ .pick-modal h2,.placement-modal h2{font-size:17px}
  .result-banner .primary{width:100%}
 }
 .real-table .real-table-error{color:#f0a794}
@@ -1372,8 +1419,8 @@ input::placeholder{color:#7d867b}
   box-shadow:0 0 0 3px rgba(246,207,122,.68),2px 4px 6px rgba(0,0,0,.4);
  }
  .real-table .playing-card.selected-other:active{
-  border-color:#8fdcf0;
-  box-shadow:0 0 0 3px rgba(143,220,240,.68),2px 4px 6px rgba(0,0,0,.4);
+  border-color:#ffd77a;
+  box-shadow:0 0 0 3px rgba(246,207,122,.6),2px 4px 6px rgba(0,0,0,.4);
  }
 }
 @media(pointer:coarse) and (min-width:561px) and (max-width:900px){

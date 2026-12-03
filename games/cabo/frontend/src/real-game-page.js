@@ -45,10 +45,10 @@ function drawnCardOverlay(s){
   button('直接弃掉，不发动功能','realGameDiscardDrawn',abilityAction?'outline':'primary',turnExpired):'';
  const title=fromDraw?'抽到的牌':'弃牌堆顶牌';
  return '<div class="veil" data-real-game-drawn><section class="modal drawn-card-modal" role="dialog" aria-modal="true" aria-labelledby="drawn-card-title" tabindex="-1">'+
-  '<h2 id="drawn-card-title">'+esc(title)+'</h2>'+
   '<div class="drawn-card-stage">'+drawnCardFace(value)+'</div>'+
+  '<div class="modal-copy"><h2 id="drawn-card-title">'+esc(title)+'</h2>'+
   '<div class="button-row">'+abilityAction+plainDiscard+
-  '<button type="button" class="quiet" data-action="realGameCloseDrawn" data-modal-cancel>收起，先看手牌</button></div>'+
+  '<button type="button" class="quiet" data-action="realGameCloseDrawn" data-modal-cancel>收起，先看手牌</button></div></div>'+
   '</section></div>';
 }
 function revealOverlay(s){
@@ -61,14 +61,14 @@ function revealOverlay(s){
  const expired=s.abilityRemainingSeconds===0;
  const locked=!!s.command||s.outcomeUnknown;
  const alert=s.error||s.outcomeUnknown?'<p class="modal-alert" role="alert">'+esc(s.error||'操作结果未知，请重试原请求。')+'</p>':'';
- return '<div class="veil" data-real-game-reveal><section class="modal drawn-card-modal reveal-modal" role="dialog" aria-modal="true" aria-labelledby="reveal-title" tabindex="-1">'+
-  '<h2 id="reveal-title">'+esc(abilityName(r.ability_type)+' 查看结果')+'</h2>'+
-  (hasCard?'<div class="drawn-card-stage">'+drawnCardFace(value)+'</div>'
-   :'<p class="modal-note" role="status">正在读取私人查看结果…</p>')+
-  '<p class="reveal-target">'+esc(owner)+' · 第 '+(r.target_position+1)+' 张牌</p>'+
-  (hasCard?'<p class="modal-note">查看结束后本回合结束。</p>':'')+alert+
+ return '<div class="veil" data-real-game-reveal><section class="modal drawn-card-modal reveal-modal'+(hasCard?'':' pending')+'" role="dialog" aria-modal="true" aria-labelledby="reveal-title" tabindex="-1">'+
+  (hasCard?'<div class="drawn-card-stage">'+drawnCardFace(value)+'</div>':'')+
+  '<div class="modal-copy"><h2 id="reveal-title">'+esc(abilityName(r.ability_type)+' 查看结果')+'</h2>'+
+  (hasCard?'<p class="reveal-target">'+esc(owner)+' · 第 '+(r.target_position+1)+' 张牌</p>'+
+   '<p class="modal-note">查看结束后本回合结束。</p>'
+   :'<p class="modal-note" role="status">正在读取私人查看结果…</p>')+alert+
   '<div class="button-row"><button type="button" class="primary" data-action="realGameEndAbility" data-modal-cancel '+
-  (locked||expired?'disabled':'')+'>结束查看</button></div>'+
+  (locked||expired?'disabled':'')+'>结束查看</button></div></div>'+
   '</section></div>';
 }
 function matches(list,ownerId,position){
@@ -76,6 +76,13 @@ function matches(list,ownerId,position){
 }
 function playerName(g,id){
  return g.players.find(p=>p.account_id===id)?.username||'玩家';
+}
+function swapNoticeMarkup(g,me,n){
+ if(!n)return '';
+ const actor=esc(n.actorAccountId===me.account_id?'你':playerName(g,n.actorAccountId));
+ const other=esc(n.otherOwnerAccountId===me.account_id?'你':playerName(g,n.otherOwnerAccountId));
+ return '<div class="swap-notice" role="status">'+actor+' 与 '+other+' 交换了牌 · '+
+  actor+' 第 '+(n.ownPosition+1)+' 张 ↔ '+other+' 第 '+(n.otherPosition+1)+' 张</div>';
 }
 function publicAbilityMark(g,p){
  const a=g.active_ability;
@@ -95,6 +102,9 @@ function cardMarkup(card,{own,ownerId,s,g,me,initialActive,confirmed,initialCoun
  const ability=face?cardAbility(value):null;
  const publicTarget=!!g.active_ability&&g.active_ability.target_owner_account_id===ownerId&&
   g.active_ability.target_position===card.position;
+ const swapFlash=!!s.swapNotice&&(
+  (ownerId===s.swapNotice.actorAccountId&&card.position===s.swapNotice.ownPosition)||
+  (ownerId===s.swapNotice.otherOwnerAccountId&&card.position===s.swapNotice.otherPosition));
  let action='',selectable=false,selected=false,targetLabel='';
  if(initialActive&&own&&!card.face_up&&!confirmed.has(card.position)&&initialCount<2&&!locked){
   action='realPeek:'+card.position;selectable=true;
@@ -131,6 +141,7 @@ function cardMarkup(card,{own,ownerId,s,g,me,initialActive,confirmed,initialCoun
  return '<button type="button" class="playing-card '+(face?'face-up':'face-down')+(privateFace?' private-face':'')+
   (ability?' has-ability':'')+(selectable?' selectable':'')+(selected?' selected':'')+(swapRole?' '+swapRole:'')+
   (own&&confirmed.has(card.position)?' peek-confirmed':'')+(publicTarget?' public-ability-target':'')+
+  (swapFlash?' swap-flash':'')+
   '" '+(selectable?'data-action="'+esc(action)+'" aria-pressed="'+(selected?'true':'false')+'"':'disabled')+
   aria+publicTitle+'>'+
   (privateFace?'<span class="sr-only">第 '+(card.position+1)+' 张牌，私人查看：</span>':'')+
@@ -243,7 +254,7 @@ function confirmAbilityOverlay(s){
  return '<div class="veil" data-real-game-pick><section class="modal pick-modal" role="dialog" aria-modal="true" aria-labelledby="pick-title" tabindex="-1">'+
   '<h2 id="pick-title">'+esc(abilityName(a.ability_type))+' 确认目标</h2>'+
   '<ul class="pick-list">'+lines.map(l=>'<li>'+esc(l)+'</li>').join('')+'</ul>'+
-  '<p class="modal-note">确认后牌面才会展示给你；未确认前牌桌保持背面。</p>'+alert+
+  '<p class="modal-note">确认前牌桌保持背面；确认后只向你展示。</p>'+alert+
   '<div class="button-row"><button type="button" class="outline" data-action="realGameResetPick" data-modal-cancel>重新选择</button>'+
   button(pickLabel(a.ability_type),'realGameConfirmAbility','primary',locked||expired)+'</div>'+
   '</section></div>';
@@ -373,7 +384,7 @@ function resultMarkup(s){
   (s.terminal?button('返回房间','realGameBackToRoom','small quiet'):'')+
   (s.view&&!s.terminal?button(roundPopup?'返回牌桌':'返回对局','realGameCloseResult','small quiet'):'')+
   button('返回账号','realGameBack','small quiet')+'</div>';
- const header='<div class="game-header"><div><span class="eyebrow">真实对局 · 结算</span><h1>'+
+ const header='<div class="game-header"><div><span class="eyebrow">对局结算</span><h1>'+
   (s.result?.state==='Completed'?'对局结束':s.result?.state==='Aborted'?'对局已中止':roundPopup?'轮次结算':'对局结果')+'</h1></div>'+toolbar+'</div>';
  if(!s.result&&s.resultLoading)return '<div class="game-shell real-table">'+header+statePanel({eyebrow:'GAME RESULT',title:'正在读取结算',busy:true,
   body:'<p role="status">正在从服务器获取对局结果…</p><p class="hint">读取失败不会改变服务器上的对局结果。</p>',
@@ -399,14 +410,14 @@ export function realGameMarkup(s,ui={}){
  const g=s.view;
  const toolbar='<div class="real-table-toolbar">'+button('同步状态','realGameRefresh','small quiet')+
   (g?button('查看结果','realGameResult','small quiet'):'')+button('返回账号','realGameBack','small quiet')+'</div>';
- if(!g)return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局</span><h1>真实 CABO 对局</h1></div>'+toolbar+'</div>'+
+ if(!g)return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">对局</span><h1>CABO 对局</h1></div>'+toolbar+'</div>'+
   statePanel({tone:s.error?'error':'info',eyebrow:'GAME VIEW',title:s.error?'暂时无法读取对局':'正在验证游戏访问资格',
    error:s.error,busy:!s.error&&s.loading,
    body:s.error?'<p class="hint">读取失败不会改变服务器上的对局状态；可以重试或返回账号。</p>'
     :'<p role="status">正在从服务器读取权威 GameView…</p><p class="hint">页面只展示服务器返回的视图。</p>',
    actions:button('重试读取','realGameRefresh','primary')+button('返回账号','realGameBack','quiet')})+'</div>';
  const me=g.players.find(p=>p.account_id===g.viewer_account_id);
- if(!me)return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局</span><h1>真实 CABO 对局</h1></div>'+toolbar+'</div>'+
+ if(!me)return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">对局</span><h1>CABO 对局</h1></div>'+toolbar+'</div>'+
   statePanel({tone:'error',eyebrow:'GAME VIEW',title:'无法确认当前玩家',
    error:'服务器返回的玩家列表不包含当前登录账号。',
    body:'<p class="hint">可以重新同步；如果持续出现，请返回账号核对登录身份。</p>',
@@ -461,8 +472,8 @@ export function realGameMarkup(s,ui={}){
  const discardValue=g.discard_pile.top_card_value;
  const discardAbility=cardAbility(discardValue);
  const discardLabel='弃牌堆顶牌'+(discardValue!=null?'：'+discardValue+(discardAbility?'，'+discardAbility.name+'（'+discardAbility.label+'）':''):'为空')+(canTake(s,g,me)?'，可取牌':'');
- return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局'+(g.active_turn?' · 回合 '+esc(g.active_turn.turn_number):'')+'</span><h1>'+(intermission?'轮次间等待':initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
-  statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone">'+finalTurnBanner+'<div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
+ return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">'+(g.active_turn?'回合 '+esc(g.active_turn.turn_number):'对局')+'</span><h1>'+(intermission?'轮次间等待':initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
+  statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone">'+finalTurnBanner+swapNoticeMarkup(g,me,s.swapNotice)+'<div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
   '<div class="piles"><div class="pile-slot"><button type="button" class="deck'+(canDraw(s,g,me)?' interactive':'')+'" '+(canDraw(s,g,me)?'data-action="realGameDraw"':'disabled')+' aria-label="抽牌堆，'+(canDraw(s,g,me)?'可抽牌：':'')+esc(g.draw_pile.card_count)+' 张"><span>CABO</span></button><span>抽牌堆 · '+esc(g.draw_pile.card_count)+'</span></div>'+
   '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="'+esc(discardLabel)+'"'+(discardAbility?' title="'+esc(discardAbility.name+'：'+discardAbility.effect)+'"':'')+'><span>'+esc(discardValue??'—')+'</span>'+(discardAbility?'<span class="discard-ability" aria-hidden="true">'+esc(discardAbility.name)+'</span>':'')+'</button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
   '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand" style="--hand-count:'+me.hand_cards.length+'">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+

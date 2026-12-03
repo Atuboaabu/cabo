@@ -8,7 +8,7 @@ export function gameWebSocketUrl(id,baseUrl=globalThis.CABO_GAME_WS_BASE_URL||gl
  url.protocol=(protocol==='https:'||url.protocol==='https:')?'wss:':'ws:';
  return url.href;
 }
-export function createGameSocket({onChanged=()=>{},onOpen=()=>{},onClosed=()=>{},WebSocketImpl=globalThis.WebSocket,baseUrl}={}){
+export function createGameSocket({onChanged=()=>{},onSwapped=()=>{},onOpen=()=>{},onClosed=()=>{},WebSocketImpl=globalThis.WebSocket,baseUrl}={}){
  let ws=null,gameId=null;
  function close(){
   const old=ws;ws=null;gameId=null;
@@ -25,6 +25,14 @@ export function createGameSocket({onChanged=()=>{},onOpen=()=>{},onClosed=()=>{}
    if(data?.type==='game.changed'&&typeof data.game_session_id==='string'&&
      data.game_session_id.toLowerCase()===id.toLowerCase())
     onChanged(id,Number.isInteger(data.state_revision)?data.state_revision:null);
+   else if(data?.type==='game.swapped'&&typeof data.game_session_id==='string'&&
+     data.game_session_id.toLowerCase()===id.toLowerCase()&&
+     UUID.test(data.actor_account_id||'')&&UUID.test(data.other_owner_account_id||'')&&
+     Number.isInteger(data.own_position)&&data.own_position>=0&&
+     Number.isInteger(data.other_position)&&data.other_position>=0)
+    onSwapped(id,{actorAccountId:data.actor_account_id,ownPosition:data.own_position,
+     otherOwnerAccountId:data.other_owner_account_id,otherPosition:data.other_position,
+     revision:Number.isInteger(data.state_revision)?data.state_revision:null});
   };
   sock.onerror=()=>{};
   sock.onclose=e=>{

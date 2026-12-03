@@ -28,7 +28,8 @@ from app.schemas import (InitialPeekCommandOutcome, InitialPeekCommandRequest,
                          DecisionContextView, AbilityRevealView,)
 from app.depencicies import OriginCheckDep, SessionDep, ActiveUserDep
 from app.services import game_command, game
-from app.websocket.notification import notification_game_changed
+from app.websocket.notification import (notification_game_changed,
+                                        notification_game_swapped)
 from app.exc import exceptions
 
 router = APIRouter(
@@ -467,6 +468,15 @@ async def confirm_ability_target_command(
             game_session_id,
             outcome.state_revision
         )
+        if outcome.swap is not None:
+            await notification_game_swapped(
+                game_session_id,
+                outcome.state_revision,
+                outcome.swap.actor_account_id,
+                outcome.swap.own_position,
+                outcome.swap.other_owner_account_id,
+                outcome.swap.other_position
+            )
 
     return outcome
 

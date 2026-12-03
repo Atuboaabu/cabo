@@ -132,21 +132,43 @@ def test_http_swap_confirm_accepts_string_uuid_body(client, command_engine):
         decision_token = context.ability_targets.decision_token
 
         with _auth_tokens(fixture, (0, 1)) as tokens:
-            response = _confirm(client, fixture, tokens[0], {
-                "request_id": str(uuid.uuid4()),
-                "decision_token": str(decision_token),
-                "target": {
-                    "kind": "SwapTargets",
-                    "own_position": 0,
-                    "other_owner_account_id": str(fixture.account_by_seat[1]),
-                    "other_position": 1,
-                },
-            })
+            with mock.patch(
+                "app.routers.game.notification_game_swapped",
+                new=mock.AsyncMock()
+            ) as swapped_notice:
+                response = _confirm(client, fixture, tokens[0], {
+                    "request_id": str(uuid.uuid4()),
+                    "decision_token": str(decision_token),
+                    "target": {
+                        "kind": "SwapTargets",
+                        "own_position": 0,
+                        "other_owner_account_id": str(
+                            fixture.account_by_seat[1]
+                        ),
+                        "other_position": 1,
+                    },
+                })
 
         assert response.status_code == 200
         payload = response.json()
         assert payload["status"] == "Accepted"
         assert payload["replayed"] is False
+        assert payload["swap"] == {
+            "actor_account_id": str(fixture.account_by_seat[0]),
+            "own_position": 0,
+            "other_owner_account_id": str(fixture.account_by_seat[1]),
+            "other_position": 1,
+        }
+        # Everyone connected must be able to see the swap happen: both
+        # players and both endpoint positions, never card values.
+        swapped_notice.assert_awaited_once_with(
+            fixture.game_session_id,
+            payload["state_revision"],
+            fixture.account_by_seat[0],
+            0,
+            fixture.account_by_seat[1],
+            1,
+        )
 
         with Session(engine) as session:
             swapped_own_card = session.get(GameCard, own_card_id)

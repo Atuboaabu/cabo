@@ -57,6 +57,7 @@ export function createRealGameState({
   turnDeadlineMs:null,turnRemainingSeconds:null,readyDeadlineMs:null,readyRemainingSeconds:null,
   context:null,currentActionValue:null,abilityReveal:null,
   abilityDeadlineMs:null,abilityRemainingSeconds:null,replaceSelection:[],abilitySelection:null,
+  swapNotice:null,
   result:null,resultLoading:false,resultError:'',showResult:false,roundPopup:false,terminal:false};
  let generation=0,socket=null,pollTimer=null,clockTimer=null,reconnectTimer=null,reconnectAttempt=0;
  let queued=false,reading=false,privateRequest=0,actionRequest=0,resultRequest=0,timeoutAttempts=0,offsetMs=0;
@@ -64,7 +65,25 @@ export function createRealGameState({
  let highestRevision=-1,resultRecheck=false,pendingDrawValue=null,pendingDrawTurnId=null;
  let abortedNotified=false,reconnectSuppressed=false,changeRunning=false,changeQueued=false,forcedCloseFlow=null;
  let pendingChangeRevision=-1;
+ let swapNoticeTimer=null,lastSwapNoticeKey=null;
+ const SWAP_NOTICE_MS=6000;
  const emit=(options)=>{state.peekAllowed=!!inWindow();onChange(state,options);};
+ // "game.swapped" is a one-shot public notice, never state: it only drives a
+ // transient banner, so a missed event leaves no gap to backfill.
+ const showSwapNotice=n=>{
+  if(state.terminal)return;
+  const key=n.revision!=null?'r'+n.revision:[n.actorAccountId,n.ownPosition,n.otherOwnerAccountId,n.otherPosition].join(':');
+  if(key===lastSwapNoticeKey)return;
+  lastSwapNoticeKey=key;
+  if(swapNoticeTimer!=null)clearTimeoutFn(swapNoticeTimer);
+  state.swapNotice={...n,expiresAt:Date.now()+SWAP_NOTICE_MS};
+  emit();
+  swapNoticeTimer=setTimeoutFn(()=>{
+   swapNoticeTimer=null;
+   if(!state.swapNotice)return;
+   state.swapNotice=null;emit();
+  },SWAP_NOTICE_MS);
+ };
  const save=id=>{try{id?storage?.setItem(KEY,id):storage?.removeItem(KEY);}catch{}};
  const closeSocket=()=>{const currentSocket=socket;socket=null;currentSocket?.close();};
  const stored=()=>{try{const id=storage?.getItem(KEY);return UUID.test(id||'')?id:null;}catch{return null;}};
@@ -109,6 +128,8 @@ export function createRealGameState({
   expectedRoomId=null;endedLocally=false;expired=false;highestRevision=-1;pendingDrawValue=null;pendingDrawTurnId=null;
   abortedNotified=false;reconnectSuppressed=false;changeRunning=false;changeQueued=false;forcedCloseFlow=null;
   pendingChangeRevision=-1;
+  if(swapNoticeTimer!=null)clearTimeoutFn(swapNoticeTimer);
+  swapNoticeTimer=null;lastSwapNoticeKey=null;state.swapNotice=null;
   if(!keepLocator){state.gameId=null;save(null);}emit();
  }
  function adjustClock(serverTime,rttMs){
@@ -260,6 +281,7 @@ export function createRealGameState({
   const clearHandshake=()=>{if(handshakeTimer!=null)clearTimeoutFn(handshakeTimer);handshakeTimer=null;};
   const candidate=createSocket({
    onChanged:(changed,revision)=>{if(current()&&changed.toLowerCase()===id.toLowerCase()&&!state.terminal)void syncAfterChange(revision);},
+   onSwapped:(changed,notice)=>{if(current()&&changed.toLowerCase()===id.toLowerCase())showSwapNotice(notice);},
    onOpen:opened=>{
     if(!current()||opened.toLowerCase()!==id.toLowerCase())return;
     clearHandshake();state.wsConnected=true;reconnectAttempt=0;emit();void (async()=>{if(await refresh()&&inWindow())void loadPrivate();})();

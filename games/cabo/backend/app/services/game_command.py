@@ -22,6 +22,7 @@ from app.schemas import (InitialPeekCommandPayload, InitialPeekCompleteResult,
                          DiscardDrawPileCardWithAbilityCommandOutcome,
                          ConfirmAbilityTargetCommandPayload,
                          ConfirmAbilityTargetCommandOutcome,
+                         SwapExecutedView,
                          EndAbilityCommandPayload,
                          EndAbilityCommandOutcome,
                          UndoAbilityDiscardCommandPayload,
@@ -1750,9 +1751,24 @@ def confirm_ability_target_command(
         request.result_payload = {}
         session.commit()
 
+        # The swap has committed, so both endpoints are now public facts
+        # (player-views.md §4); the router turns this into a one-shot
+        # "game.swapped" notice for every member of the game.
+        swap_executed = None
+        if target.get("kind") == "SwapTargets":
+            swap_executed = SwapExecutedView(
+                actor_account_id=user_account.id,
+                own_position=int(target.get("own_position")),
+                other_owner_account_id=UUID(
+                    str(target.get("other_owner_account_id"))
+                ),
+                other_position=int(target.get("other_position"))
+            )
+
         return ConfirmAbilityTargetCommandOutcome(
             status="Accepted",
-            replayed=False
+            replayed=False,
+            swap=swap_executed
         )
 
     except Exception:

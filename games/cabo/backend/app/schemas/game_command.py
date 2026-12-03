@@ -226,8 +226,16 @@ class ConfirmAbilityTargetCommandPayload(BaseModel):
     decision_token: UUID
     target: AbilityTargetChoice
 
+class SwapExecutedView(BaseModel):
+    # Public swap facts (player-views.md §4): both players and both endpoint
+    # positions are public once the swap has executed; values never are.
+    actor_account_id: UUID
+    own_position: Annotated[int, Field(ge=0)]
+    other_owner_account_id: UUID
+    other_position: Annotated[int, Field(ge=0)]
+
 class ConfirmAbilityTargetCommandOutcome(CommandOutcome):
-    pass
+    swap: SwapExecutedView | None = None
 
 class ConfirmAbilityTargetCommandRequest(BaseModel):
     request_id: UUID

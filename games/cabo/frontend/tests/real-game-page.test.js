@@ -396,6 +396,34 @@ test('Swap marks the picked own and opponent cards apart from other candidates',
  assert.ok(both.includes('data-real-game-pick'),'a complete pick opens the confirmation dialog');
 });
 
+test('An executed swap floats a public notice and flashes both endpoints',()=>{
+ const noticeView=view({
+  players:[
+   player(me,'Alice',0,[{position:0,face_up:true,value:13},{position:1,face_up:false}]),
+   player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:true,value:7}])
+  ]
+ });
+ const notice={actorAccountId:bob,ownPosition:1,otherOwnerAccountId:me,otherPosition:0,
+  revision:9,expiresAt:0};
+ const html=realGameMarkup(state({view:noticeView,swapNotice:notice}));
+ const bar=(html.match(/<div class="swap-notice"[^>]*>([\s\S]*?)<\/div>/)||[])[1]||'';
+ assert.ok(bar.includes('Bob 与 你 交换了牌'));
+ assert.ok(bar.includes('Bob 第 2 张 ↔ 你 第 1 张'));
+ assert.ok(html.indexOf('swap-notice')<html.indexOf('class="game-felt"'),
+  'the notice floats at the table edge, not in the document flow');
+ assert.ok(!html.includes('table-status'),'no in-flow bar that would move the table');
+ const card=(html,value)=>{
+  const at=html.indexOf('>'+value+'<');
+  return at<0?'':html.slice(html.lastIndexOf('<button',at),html.indexOf('</button>',at)+9);
+ };
+ assert.match(card(html,13),/swap-flash/,'my swapped card pulses');
+ assert.match(card(html,7),/swap-flash/,"Bob's swapped card pulses");
+ assert.equal((html.match(/swap-flash/g)||[]).length,2,'only the two endpoints pulse');
+ const actorHtml=realGameMarkup(state({view:noticeView,
+  swapNotice:{...notice,actorAccountId:me,ownPosition:0,otherOwnerAccountId:bob,otherPosition:1}}));
+ assert.ok(actorHtml.includes('你 与 Bob 交换了牌 · 你 第 1 张 ↔ Bob 第 2 张'));
+});
+
 test('HandleReplacePlacement asks through a dialog and keeps no rail',()=>{
  const position=realGameMarkup(state({
   context:context({

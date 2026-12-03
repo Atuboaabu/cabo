@@ -563,7 +563,7 @@ function realRoomPanel(){
    +(isHost?'<button type="button" class="danger" data-action="realRoomDisband" '+(locked?'disabled':'')+'>解散房间</button>':'')
    +'</div>':'';
   const playingMarkup=r?.state==='Playing'
-   ? '<p class="real-room-feedback table-play-state" role="status" data-tone="info"><strong>游戏已开始。</strong> '+(knownGame?'游戏信息已同步，可进入游戏。':'游戏信息尚未同步，请刷新房间。')+'</p>'+(knownGame?'<button type="button" class="primary table-enter" data-action="realGameResume" '+(room.stale||waiting||room.outcomeUnknown?'disabled':'')+'>进入真实游戏</button>':'')
+   ? '<p class="real-room-feedback table-play-state" role="status" data-tone="info"><strong>游戏已开始。</strong> '+(knownGame?'游戏信息已同步，可进入游戏。':'游戏信息尚未同步，请刷新房间。')+'</p>'+(knownGame?'<button type="button" class="primary table-enter" data-action="realGameResume" '+(room.stale||waiting||room.outcomeUnknown?'disabled':'')+'>进入游戏</button>':'')
    : '';
   const seats=r?roomSeatsMarkup(r,members,lobby,isHost,locked):'';
   const hostName=members.find(member=>member.account_id===r?.host_account_id)?.username||'—';
