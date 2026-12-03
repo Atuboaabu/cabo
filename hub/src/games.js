@@ -16,7 +16,7 @@ export const GAMES = [
     weight: '轻度策略',
     cover: './assets/cabo-cover.jpg',
     launchHref: './cabo/',
-    rulesHref: null
+    rulesHref: './cabo-rules.html'
   },
   {
     id: 'splendor',

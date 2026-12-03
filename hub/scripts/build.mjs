@@ -17,7 +17,7 @@ import { dirname, resolve } from 'node:path';
 const hubRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const srcDir = resolve(hubRoot, 'src');
 const distDir = resolve(hubRoot, 'dist');
-const PAGES = ['index.html', 'auth.html'];
+const PAGES = ['index.html', 'auth.html', 'cabo-rules.html'];
 const IMPORT_RE = /((?:from|import)\s*)(['"])\.\/([\w.-]+\.js)\2/g;
 const HTML_SRC_RE = /\.\/src\/([\w.-]+\.js)/g;
 

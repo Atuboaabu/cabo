@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { GAMES, filterGames } from '../src/games.js';
+
+const hubRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 test('catalog ids are unique and statuses are renderable', () => {
   const ids = GAMES.map((game) => game.id);
@@ -25,4 +30,13 @@ test('filters by status and keeps catalog order', () => {
 
 test('unknown filter yields an empty list instead of everything', () => {
   assert.deepEqual(filterGames(GAMES, 'retired'), []);
+});
+
+test('rules links point at hub pages that exist', () => {
+  for (const game of GAMES) {
+    if (!game.rulesHref) continue;
+    assert.match(game.rulesHref, /^\.\/[\w.-]+\.html$/);
+    assert.ok(existsSync(resolve(hubRoot, game.rulesHref.slice(2))), `${game.id}: ${game.rulesHref}`);
+  }
+  assert.equal(GAMES.find((game) => game.id === 'cabo').rulesHref, './cabo-rules.html');
 });

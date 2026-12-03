@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" class="rules-doc">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CABO 游戏规则 · 奥乐星球</title>
+<meta name="description" content="奥乐星球线上 CABO 规则：目标、牌组、开局、回合、替换、特殊能力、CABO、计分与线上计时。" />
+<meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#E9DEC8" media="(prefers-color-scheme: light)" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="奥乐星球" />
+<meta property="og:title" content="CABO 游戏规则 · 奥乐星球" />
+<meta property="og:description" content="记住手牌，虚张声势地换牌，抢在所有人之前喊出 CABO。" />
+<meta property="og:image" content="https://boardgameworld.cloud/assets/cabo-cover.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="./assets/brand/omaiga-favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="rules-page">
+
+<!-- SVG sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <defs>
+    <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12h13M13.5 6.5 19 12l-5.5 5.5"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M8 5.6v12.8c0 .5.55.8 1 .55l10.4-6.4a.65.65 0 0 0 0-1.1L9 5.05c-.45-.25-1 .05-1 .55z"/>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <circle cx="12" cy="12" r="4.2"/>
+      <path d="M12 3v1.8M12 19.2V21M3 12h1.8M19.2 12H21M5.6 5.6l1.3 1.3M17.1 17.1l1.3 1.3M18.4 5.6l-1.3 1.3M6.9 17.1l-1.3 1.3"/>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M20.2 14.6A8.6 8.6 0 1 1 9.4 3.8a7 7 0 0 0 10.8 10.8z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ================= NAV ================= -->
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="./index.html" aria-label="奥乐星球 返回大厅">
+      <img class="brand-mark" src="./assets/brand/omaiga-mark.svg" alt="" width="34" height="34" />
+      <span>
+        <span class="brand-name">奥乐星球</span>
+        <span class="brand-sub">AO Planet</span>
+      </span>
+    </a>
+    <div class="nav-actions">
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深浅主题" aria-pressed="false">
+        <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <a class="back-link" href="./index.html">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow"/></svg>
+        返回大厅
+      </a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap rules-main">
+  <!-- ================= HERO ================= -->
+  <section class="rules-hero" aria-labelledby="rules-title">
+    <div class="rules-hero-copy">
+      <span class="eyebrow">CABO · 在线规则</span>
+      <h1 id="rules-title">记住手牌，<span class="hero-nowrap">抢喊 <span class="accent">CABO</span>。</span></h1>
+      <p class="lede">这是奥乐星球线上 CABO 的现行规则：2–4 人同桌，多轮累计计分。压低自己的手牌总和，在最合适的时机喊出 CABO。</p>
+      <div class="hero-actions">
+        <a class="btn btn--primary" href="./cabo/">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-play"/></svg>
+          进入牌桌
+        </a>
+        <a class="btn btn--ghost" href="./index.html">返回大厅</a>
+      </div>
+      <ul class="rules-facts" aria-label="游戏信息">
+        <li>2–4 人</li>
+        <li>30–45 分钟</li>
+        <li>轻度策略</li>
+        <li>52 张牌</li>
+        <li>多轮累计计分</li>
+      </ul>
+      <p class="rules-version">适用于奥乐星球线上牌桌 · 对局结果以服务器裁决为准</p>
+    </div>
+    <aside class="rules-cover" aria-hidden="true">
+      <figure class="rules-cover-frame">
+        <img src="./assets/cabo-cover.jpg" alt="" width="600" height="600" loading="lazy" />
+      </figure>
+    </aside>
+  </section>
+
+  <!-- ================= QUICK START ================= -->
+  <section class="rules-quickstart" aria-labelledby="quickstart-title">
+    <h2 id="quickstart-title">一分钟上手</h2>
+    <ol>
+      <li class="rules-step">
+        <span class="step-no" aria-hidden="true">1</span>
+        <div><strong>看两张牌</strong><p>每人四张暗牌，秘密查看两张并记住。</p></div>
+      </li>
+      <li class="rules-step">
+        <span class="step-no" aria-hidden="true">2</span>
+        <div><strong>轮到你行动</strong><p>抽牌、取弃牌顶牌，或喊 CABO。</p></div>
+      </li>
+      <li class="rules-step">
+        <span class="step-no" aria-hidden="true">3</span>
+        <div><strong>弃掉或替换</strong><p>抽到的牌可弃掉（7–12 还能发动能力），或用来替换自己的旧牌。</p></div>
+      </li>
+      <li class="rules-step">
+        <span class="step-no" aria-hidden="true">4</span>
+        <div><strong>亮牌结算</strong><p>有人喊 CABO 后，其他人各行动一次，随后亮牌计分；累计最低者获胜。</p></div>
+      </li>
+    </ol>
+    <p class="rules-quickstart-note">第一次玩，读完「你的回合」「替换与惩罚」「计分」就可以开局；少见的边界情形收在页面中的可展开条目里。</p>
+  </section>
+
+  <div class="rules-layout">
+    <!-- ================= TOC ================= -->
+    <nav class="rules-toc" aria-label="规则目录">
+      <p class="rules-toc-title">规则目录</p>
+      <ol>
+        <li><a href="#overview">目标与牌组</a></li>
+        <li><a href="#setup">开局准备</a></li>
+        <li><a href="#visibility">可见性与记忆</a></li>
+        <li><a href="#turn">你的回合</a></li>
+        <li><a href="#draw">抽牌与取牌</a></li>
+        <li><a href="#replace">替换与惩罚</a></li>
+        <li><a href="#abilities">特殊能力</a></li>
+        <li><a href="#cabo">呼叫 CABO</a></li>
+        <li><a href="#scoring">计分与整局结束</a></li>
+        <li><a href="#next-round">下一轮与轮次间</a></li>
+        <li><a href="#online">线上对局规则</a></li>
+      </ol>
+    </nav>
+
+    <!-- ================= RULES ================= -->
+    <article class="rules-content">
+
+      <section class="rule-section" id="overview" aria-labelledby="overview-title">
+        <h2 id="overview-title"><span class="rule-no">01</span>目标与牌组</h2>
+        <p class="rule-lead">每一轮都在比谁的手牌更小；整局结束时，累计得分最低的玩家获胜。</p>
+        <ul>
+          <li>支持 <strong>2–4 名玩家</strong>。一局由多个 Round 组成，每轮结束计分，累计得分最低者获胜。</li>
+          <li>你的目标是降低自己面前牌的数字总和，并在合适时机呼叫 CABO。</li>
+          <li>开局后参赛玩家与顺时针座次固定；掉线不会移除玩家，也不改变座次。</li>
+          <li>持牌数量会在一轮内增减，不固定为四张。</li>
+        </ul>
+        <h3>牌组</h3>
+        <p>每轮使用一副共 52 张的牌；牌面点数等于它的数字。</p>
+        <div class="rules-table-wrap">
+          <table class="rules-table">
+            <thead>
+              <tr><th scope="col">数字</th><th scope="col">每种数字张数</th><th scope="col">能力</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>0</td><td>2 张</td><td>无</td></tr>
+              <tr><td>1–6</td><td>各 4 张</td><td>无</td></tr>
+              <tr><td>7–8</td><td>各 4 张</td><td>Peek（偷看）</td></tr>
+              <tr><td>9–10</td><td>各 4 张</td><td>Spy（窥探）</td></tr>
+              <tr><td>11–12</td><td>各 4 张</td><td>Swap（交换）</td></tr>
+              <tr><td>13</td><td>2 张</td><td>无</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>能力牌只有从<strong>抽牌堆</strong>抽到并将其弃掉时才能发动；从弃牌堆取到的能力牌不触发能力。</p>
+      </section>
+
+      <section class="rule-section" id="setup" aria-labelledby="setup-title">
+        <h2 id="setup-title"><span class="rule-no">02</span>开局准备</h2>
+        <ol>
+          <li>洗混整副牌，每位玩家面前横向发四张背面朝上的牌。</li>
+          <li>剩余牌形成背面朝上的抽牌堆；翻开顶部一张，形成正面朝上的弃牌堆。</li>
+          <li>每人秘密查看自己任意两张初始牌，然后放回原位；之后不能随意再次翻看。</li>
+          <li>第一轮随机选定起始玩家，轮内按顺时针顺序行动。</li>
+          <li>每个新 Round 重新洗牌、发牌与初始查看；上一轮的牌面信息不会延续到新一轮。</li>
+        </ol>
+        <p class="rule-note">线上初始查看是一个全体共享的 <strong>45 秒</strong>窗口：每人最多确认两张不同初始牌；主动结束或窗口到时才结束。单人断线不补时，全员离线暂停见<a class="text-link" href="#online">线上对局规则</a>。</p>
+      </section>
+
+      <section class="rule-section" id="visibility" aria-labelledby="visibility-title">
+        <h2 id="visibility-title"><span class="rule-no">03</span>可见性与记忆</h2>
+        <ul>
+          <li>从抽牌堆取得、用于替换的新牌，放到玩家面前时保持<strong>背面朝上</strong>。</li>
+          <li>从弃牌堆取得、用于替换的新牌，放在玩家面前时保持<strong>正面朝上</strong>。</li>
+          <li>弃牌堆中的牌正面朝上，只能拿取最上面一张。</li>
+          <li>Peek 只让自己查看自己的一张隐藏牌；Spy 只让自己查看其他玩家的一张隐藏牌。</li>
+          <li>Spy 的执行者、目标玩家和目标位置向所有人公开，<strong>目标牌值不公开</strong>。</li>
+          <li>Swap 不额外翻牌：交换后的牌保持原来的正反面状态，公开牌不会因被换走而隐藏，隐藏牌也不会因此公开。</li>
+          <li>多牌替换尝试中被选中的旧牌需要翻开验证；失败时留在原位并保持正面朝上。</li>
+          <li>不提供记忆辅助：初始查看、Peek、Spy 只在当次查看期间展示，之后靠玩家自己记忆。</li>
+          <li>Round 结算时公开全部剩余牌。</li>
+        </ul>
+        <p class="rule-note">你曾看见一张牌，不等于现在可以再次读取它。记忆也是游戏的一部分。</p>
+      </section>
+
+      <section class="rule-section" id="turn" aria-labelledby="turn-title">
+        <h2 id="turn-title"><span class="rule-no">04</span>你的回合</h2>
+        <p class="rule-lead">轮到你行动时，只能选择下列之一。</p>
+        <ol>
+          <li>从抽牌堆顶部抽一张。</li>
+          <li>从弃牌堆顶部取一张。</li>
+          <li>呼叫 CABO（代替本次抽牌）。</li>
+        </ol>
+        <p>每次行动限时 <strong>90 秒</strong>；到期会按当前已确认的状态执行默认动作。单人断线、重连或确认提示都不暂停计时，全员离线除外。</p>
+        <p class="rule-note">即使只剩一张牌也照常行动，仍可抽牌、替换、弃牌、使用能力和呼叫 CABO；合法操作不会让手牌归零。</p>
+      </section>
+
+      <section class="rule-section" id="draw" aria-labelledby="draw-title">
+        <h2 id="draw-title"><span class="rule-no">05</span>抽牌与取牌</h2>
+
+        <h3>从抽牌堆抽牌</h3>
+        <p>秘密查看抽到的牌，然后二选一：</p>
+        <ul>
+          <li><strong>弃掉它</strong>：正面朝上放入弃牌堆。若数字为 7–12，可选择发动对应能力或放弃能力；完成后回合结束。</li>
+          <li><strong>用它替换</strong>：替换自己一张或多张合法的旧牌。成功时旧牌公开进入弃牌堆，新牌背面朝上进入牌列；多牌失败见<a class="text-link" href="#replace">替换与惩罚</a>。</li>
+        </ul>
+        <p class="rule-note">不能抽牌后既替换又发动能力。一次正常抽牌最多发动所抽到那张牌的一次能力，不能连锁。</p>
+
+        <h3>从弃牌堆取牌</h3>
+        <ul>
+          <li>只能取最上方的公开牌，并必须尝试用它替换自己一张或多张旧牌。</li>
+          <li>替换成功时，新牌保持<strong>正面朝上</strong>。</li>
+          <li>即使取到 7–12，也<strong>不能发动</strong>特殊能力。</li>
+          <li>不能只取出这张牌再原样弃掉。</li>
+        </ul>
+      </section>
+
+      <section class="rule-section" id="replace" aria-labelledby="replace-title">
+        <h2 id="replace-title"><span class="rule-no">06</span>替换与惩罚</h2>
+
+        <h3>只替换一张</h3>
+        <ul>
+          <li>指定自己任意一张旧牌，用本次获取的新牌替换。旧牌正面朝上进入弃牌堆；新牌按来源决定正反面。</li>
+          <li>单牌替换不需要数字匹配，也不存在「匹配失败」。</li>
+        </ul>
+
+        <h3>多张同值替换（成功）</h3>
+        <ul>
+          <li>同时选中至少两张自己的旧牌，只有<strong>全部数字相同</strong>才成功；允许选中不相邻的牌。</li>
+          <li>所选旧牌公开并全部进入弃牌堆；新牌放在任意一个被替换的位置，其余牌保持相对顺序。</li>
+          <li>成功后持牌数净减少「选中旧牌数 − 1」张。</li>
+        </ul>
+        <p class="rule-example">示例：<span class="card-val">5</span><span class="card-val">9</span><span class="card-val">5</span><span class="card-val">2</span> 用 <span class="card-val">1</span> 替换两个 5，可得到 <span class="card-val">1</span><span class="card-val">9</span><span class="card-val">2</span> 或 <span class="card-val">9</span><span class="card-val">1</span><span class="card-val">2</span>。</p>
+
+        <h3>多张替换失败</h3>
+        <p>当选中的两张或更多旧牌<strong>不全同值</strong>时：</p>
+        <ul>
+          <li>选中的旧牌全部留在原位，并保持正面朝上。</li>
+          <li>本次获取的新牌加入牌列的一端，左端或右端由你选择；正反面取决于来源。</li>
+          <li>只尝试<strong>两张</strong>：没有额外惩罚牌，牌数净增加 1 张。</li>
+          <li>尝试<strong>至少三张</strong>：固定额外获得一张惩罚牌，从抽牌堆取出、不能查看、背面朝上。放置顺序固定为先放本次取得的新牌、再放惩罚牌，两次分别选择左端或右端；牌数净增加 2 张。</li>
+          <li>完成上述操作后回合结束，原有牌的相对顺序不变。</li>
+        </ul>
+
+        <details class="rule-details">
+          <summary>抽牌堆最后一张：改为 +10 的特别处罚</summary>
+          <div class="rule-details-body">
+            <p>仅当以下情况同时成立：本次正常抽取的就是抽牌堆<strong>最后一张</strong>；你用它尝试替换<strong>至少三张</strong>旧牌；这些旧牌不全同值；此时已无牌可抽惩罚牌。</p>
+            <ol>
+              <li>被选中的旧牌保留原位并保持正面朝上。</li>
+              <li>本次抽到的最后一张牌直接进入弃牌堆，不加入牌列。</li>
+              <li>不重新洗混弃牌堆，也不再抽取惩罚牌。</li>
+              <li>你本轮<strong>额外 +10 分</strong>（不是一张虚拟 10 点牌）；回合与本轮随即结束。</li>
+              <li>若本轮触发 Kamikaze，其特殊计分优先，覆盖本次 +10。</li>
+            </ol>
+            <p>仅抽走最后一张牌本身不会罚分；两张替换、替换成功或正常弃牌都不触发该处罚。</p>
+          </div>
+        </details>
+
+        <details class="rule-details">
+          <summary>惩罚牌刚好是最后一张</summary>
+          <div class="rule-details-body">
+            <p>如果正常抽牌后抽牌堆还剩一张，随后三张以上替换失败、需要抽惩罚牌，而惩罚牌恰好是最后一张：按一般失败规则保留本次取得的新牌、取得一张不能查看的惩罚牌；<strong>不产生 +10</strong>，完成操作后本轮结算。</p>
+          </div>
+        </details>
+      </section>
+
+      <section class="rule-section" id="abilities" aria-labelledby="abilities-title">
+        <h2 id="abilities-title"><span class="rule-no">07</span>特殊能力</h2>
+        <p class="rule-lead">只有从抽牌堆抽到能力牌、并将其弃掉时，才可发动能力；你可以放弃任何能力，直接弃牌结束回合。</p>
+        <div class="rules-table-wrap">
+          <table class="rules-table rules-table--stack">
+            <thead>
+              <tr><th scope="col">数字</th><th scope="col">能力</th><th scope="col">效果</th><th scope="col">合法目标</th></tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="数字">7–8</td><td data-label="能力">Peek</td><td data-label="效果">秘密查看自己一张牌</td><td data-label="合法目标">自己的一张背面朝上的牌</td></tr>
+              <tr><td data-label="数字">9–10</td><td data-label="能力">Spy</td><td data-label="效果">秘密查看其他玩家一张牌</td><td data-label="合法目标">任一其他玩家的一张背面朝上的牌</td></tr>
+              <tr><td data-label="数字">11–12</td><td data-label="能力">Swap</td><td data-label="效果">将自己的一张牌与另一玩家的一张牌交换</td><td data-label="合法目标">各指定一张；公开牌和隐藏牌均可参与</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>Peek / Spy 没有合法目标时，仍可正常弃掉能力牌；Swap 在 2–4 人正常对局中总有目标，但同样可以放弃。</li>
+          <li>从弃牌并选择使用能力开始，开启 <strong>15 秒能力窗口</strong>：目标必须在此窗口内确认；确认后只能查看窗口剩余时间，且不超过行动原 90 秒截止。</li>
+          <li>Peek / Spy 的查看界面关闭或确认后，回合才结束；Swap 实际交换完成后，回合结束。</li>
+          <li>公开事件不会区分主动结束、能力窗口到期或行动超时。</li>
+        </ul>
+
+        <details class="rule-details">
+          <summary>一次受限撤销：弃错能力牌还能反悔一次</summary>
+          <div class="rule-details-body">
+            <p>Peek / Spy 前置弃牌并选择使用能力后、目标尚未确认时，可以在当前能力与行动窗口内撤销一次：</p>
+            <ul>
+              <li>撤销成功会补偿弃牌，并恢复同一张原主抽牌的完整选择：替换，或再次弃牌并合法使用能力。</li>
+              <li>一个回合最多成功撤销一次；之后再次使用能力会获得新的 15 秒窗口，但不能再次撤销。</li>
+              <li>原来的公开弃牌历史不会被抹除；补偿会作为独立公开事实记录。</li>
+              <li>目标已确认、窗口超时或回合结束后，不能撤销。</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <section class="rule-section" id="cabo" aria-labelledby="cabo-title">
+        <h2 id="cabo-title"><span class="rule-no">08</span>呼叫 CABO</h2>
+        <ol>
+          <li>只能在自己的正常回合呼叫 CABO，以此代替抽牌。</li>
+          <li>呼叫者本轮不再行动；其他每位玩家顺时针各完成一次最终行动，然后 Round 结束。</li>
+          <li>一轮只有一个呼叫者；最终行动阶段不能再次呼叫 CABO。</li>
+          <li>最终行动中的玩家仍可正常抽牌、替换、弃牌及使用能力；Swap 也可以影响 CABO 呼叫者的牌。</li>
+          <li>如果最终行动过程中抽牌堆耗尽，先完成已经开始的当前行动，随后立即结算，不再等待尚未轮到的玩家。</li>
+        </ol>
+        <p class="rule-example">示例：顺时针 <span class="card-val">A</span> → <span class="card-val">B</span> → <span class="card-val">C</span> → <span class="card-val">D</span>，B 呼叫 CABO。若牌堆未提前耗尽，接下来是 C → D → A → 结算，B 不再行动。</p>
+      </section>
+
+      <section class="rule-section" id="scoring" aria-labelledby="scoring-title">
+        <h2 id="scoring-title"><span class="rule-no">09</span>计分与整局结束</h2>
+
+        <h3>本轮结束</h3>
+        <ul>
+          <li>有人呼叫 CABO，且其他玩家都完成了各自的一次最终行动；或</li>
+          <li>抽牌堆耗尽，且当前已经开始的行动完整处理完毕。</li>
+        </ul>
+        <p>随后公开各玩家剩余牌并计分。<strong>手牌总和</strong>是每位玩家本轮结束时全部真实牌值之和；手牌总和、本轮得分与累计得分是三个不同概念。</p>
+
+        <h3>Kamikaze</h3>
+        <p>如果某位玩家在本轮结束时<strong>恰好持有两张 12 与两张 13，没有其他牌</strong>：该玩家本轮得 <strong>0 分</strong>，其他每位玩家各得 <strong>50 分</strong>。它覆盖普通 CABO 计分与 +10 罚分；拥有组合的玩家可以主动呼叫 CABO，但不必由他呼叫。</p>
+
+        <h3>普通计分</h3>
+        <div class="rules-table-wrap">
+          <table class="rules-table rules-table--stack">
+            <thead>
+              <tr><th scope="col">玩家情况</th><th scope="col">本轮得分</th></tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="玩家情况">没有人呼叫 CABO</td><td data-label="本轮得分">每人各自的手牌总和</td></tr>
+              <tr><td data-label="玩家情况">非 CABO 呼叫者</td><td data-label="本轮得分">各自的手牌总和</td></tr>
+              <tr><td data-label="玩家情况">CABO 呼叫者的手牌总和为全体最低（可并列）</td><td data-label="本轮得分">0</td></tr>
+              <tr><td data-label="玩家情况">CABO 呼叫者的手牌总和不是全体最低</td><td data-label="本轮得分">其手牌总和 +10</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>CABO 是否成功，只看实际手牌总和，不看包含罚分后的最终得分。呼叫失败 +10 与抽牌堆最后一张 +10 是不同处罚，合法情况下会叠加。</p>
+        <p class="rule-example">示例：A 的手牌总和为 6，另有替代罚分 10（本轮 16）。B 呼叫 CABO 且手牌总和为 8，虽然 A 的最终得分更高，B 仍然呼叫失败，本轮得 18。</p>
+
+        <h3>累计与整局结束</h3>
+        <ol>
+          <li>把本轮得分加入累计得分。</li>
+          <li>累计<strong>恰好等于 100</strong>，且本局尚未使用过重置时，调整为 <strong>50</strong>；每人每局最多一次。</li>
+          <li>全员累计与重置完成后，再判断整局是否结束：只要有人累计<strong>超过 100</strong>，整局结束；恰好 100 不结束。</li>
+          <li>累计最低者获胜；并列时比较各自最后一轮的得分，较低者获胜；仍然完全相同则共同获胜。</li>
+        </ol>
+        <p class="rule-note">结算顺序：本轮得分 → 全员累计 → 100 → 50 重置 → 整局结束 → 获胜者。</p>
+      </section>
+
+      <section class="rule-section" id="next-round" aria-labelledby="next-round-title">
+        <h2 id="next-round-title"><span class="rule-no">10</span>下一轮与轮次间</h2>
+        <ol>
+          <li>整局未结束时，重新洗牌并发起下一轮（参见<a class="text-link" href="#setup">开局准备</a>）。</li>
+          <li>下一轮由上一轮最终得分最低的玩家开始；比较的不是手牌总和，也不是累计得分。</li>
+          <li>最低分并列时，从上一轮起始玩家本人开始，按顺时针找到第一位并列最低者；若上一轮起始玩家本人并列最低，则由其继续先手。</li>
+          <li>上一轮的最终得分包括 CABO 奖惩、Kamikaze 和替代罚分；100 → 50 是累计操作，不影响下一轮先手。</li>
+        </ol>
+        <h3>轮次间等待</h3>
+        <ul>
+          <li>本轮结束且整局未结束时，进入最多 <strong>30 秒</strong>的等待；等待期不开放任何行动，也不开始下一轮计时。</li>
+          <li>每名参与者可表示一次「进入下一轮」，表示不可撤销；全员表示后立即开始下一轮，否则服务器在 30 秒结束时自动开始。</li>
+          <li>下一轮的 45 秒初始查看从<strong>下一轮正式开始</strong>时起算；未表示的玩家不获得补偿。</li>
+          <li>等待期公开每名玩家的表示状态与截止时间，不公开任何下一轮隐藏牌；期间房间被解散或玩家被移出，整局中止。</li>
+        </ul>
+      </section>
+
+      <section class="rule-section" id="online" aria-labelledby="online-title">
+        <h2 id="online-title"><span class="rule-no">11</span>线上对局规则</h2>
+        <p class="rule-lead">线上牌桌的计时、暂停与连接规则。开局前快速过一遍，避免超时误操作。</p>
+        <div class="rules-table-wrap">
+          <table class="rules-table rules-table--stack">
+            <thead>
+              <tr><th scope="col">阶段</th><th scope="col">时长</th><th scope="col">说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="阶段">初始查看</td><td data-label="时长">45 秒（全体共享）</td><td data-label="说明">每人最多确认两张不同初始牌；主动结束或到时结束</td></tr>
+              <tr><td data-label="阶段">每次行动</td><td data-label="时长">90 秒</td><td data-label="说明">到期按当前确认状态执行默认动作</td></tr>
+              <tr><td data-label="阶段">Peek / Spy 能力窗口</td><td data-label="时长">15 秒</td><td data-label="说明">从弃牌并选择能力起算，且不超过行动剩余时间</td></tr>
+              <tr><td data-label="阶段">轮次间等待</td><td data-label="时长">30 秒</td><td data-label="说明">全员表示进入下一轮则立即开始，否则到时自动开始</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>断线</strong>：单人断线、重连、接管或确认提示都不会暂停或重置计时；重连后从服务器的最新权威视图继续。</li>
+          <li><strong>连接接管</strong>：同一玩家只保留一个有效连接；新连接接管后旧连接失效，但已经正式受理的效果不会因此撤销，已提交的替换也不能以接管为由反悔。</li>
+          <li><strong>大厅</strong>：已准备但断线的非房主不会阻止房主开始游戏；开始游戏会冻结合法的参与者名单。</li>
+          <li><strong>隐私</strong>：秘密数字只在合法查看窗口内提供，不提供永久查看记录，公共事件也不保证完整回放。</li>
+          <li>当前版本暂不支持观战、旁观者权限与完整对局回放；旧对局的正式结果只在公开的有限时间内可查询，已过期的临时秘密不会恢复。</li>
+        </ul>
+
+        <details class="rule-details">
+          <summary>全员离线：暂停还是解散房间？</summary>
+          <div class="rule-details-body">
+            <ul>
+              <li>同一房间所有成员都没有有效连接时，服务器保留完整牌局现场并暂停所有计时，不执行任何到期默认动作。</li>
+              <li>任意成员在 <strong>10 分钟</strong>内恢复连接：所有仍在进行的截止时间整体顺延实际暂停时长，并推送最新权威视图。</li>
+              <li>全员离线持续超过 10 分钟：房间自动解散，进行中的 Game 与 Round 中止且无正式得分；此后重连按房间已关闭处理。</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+    </article>
+  </div>
+</main>
+
+<!-- ================= FOOTER ================= -->
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="footer-brand">
+      <img class="brand-mark" src="./assets/brand/omaiga-mark.svg" alt="" width="26" height="26" />
+      <strong>奥乐星球 · CABO 规则</strong>
+    </span>
+    <nav class="footer-links" aria-label="页脚导航">
+      <a href="#overview">回到顶部</a>
+      <a href="./index.html">返回大厅</a>
+      <a href="./cabo/">进入牌桌</a>
+    </nav>
+    <span>© 2026 奥乐星球 · 封面版权归原出版商</span>
+  </div>
+</footer>
+
+<link rel="modulepreload" href="./src/cabo-rules.js" />
+<link rel="modulepreload" href="./src/theme.js" />
+<script type="module" src="./src/cabo-rules.js"></script>
+</body>
+</html>
