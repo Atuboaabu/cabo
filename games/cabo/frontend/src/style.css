@@ -821,6 +821,9 @@ input::placeholder{color:#7d867b}
  color:var(--cabo-ink-deep);
  font:700 14px/1.5 system-ui,sans-serif;
 }
+.game-meta .cabo-action{flex:none;white-space:nowrap}
+.game-meta .cabo-action[disabled]{background:rgba(255,248,232,.05);border-color:rgba(232,203,136,.28);color:var(--cabo-cream-muted)}
+.game-meta .cabo-status{display:inline-flex;align-items:center;flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--cabo-cream)}
 .conn-warning{font:700 12px system-ui,sans-serif;color:#f0b49c;border:1px solid rgba(240,180,156,.45);border-radius:999px;padding:7px 11px;white-space:nowrap}
 .game-menu{position:relative}
 .game-menu summary{list-style:none;display:inline-flex;align-items:center;min-height:34px;padding:7px 12px;border:1px solid var(--cabo-line-strong);border-radius:999px;background:rgba(232,203,136,.07);color:var(--cabo-cream);font:700 12px/1 system-ui,sans-serif;cursor:pointer}
@@ -862,6 +865,42 @@ input::placeholder{color:#7d867b}
 .real-table .playing-card.selectable:focus-visible{outline-color:#ffe3a3}
 .real-table .playing-card.peek-confirmed{border-color:#79b88b;box-shadow:2px 4px 6px rgba(0,0,0,.4),inset 0 0 0 2px rgba(47,109,77,.3)}
 .real-table .playing-card.peek-confirmed::after{background:#2f6d4d;border-color:#9fdfa8;color:#fff8e3}
+/* Swap picks must read as chosen, not merely selectable: the .selectable rules
+   out-specify the base .selected style, so restate it scoped to the felt. Gold
+   marks your card, ice marks the opponent's; the badge carries the same
+   meaning for anyone who cannot rely on colour. */
+.real-table .playing-card.selected,
+.real-table .playing-card.selected:hover{
+ border-color:#ffd77a;
+ box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 0 2px #0b2c22,0 0 0 5px #ffd77a,0 0 24px rgba(255,215,122,.75);
+ transform:translateY(-8px);
+}
+.real-table .playing-card.selected-other,
+.real-table .playing-card.selected-other:hover{
+ border-color:#8fdcf0;
+ box-shadow:2px 4px 6px rgba(0,0,0,.45),0 0 0 2px #0b2c22,0 0 0 5px #8fdcf0,0 0 24px rgba(143,220,240,.7);
+}
+.real-table .playing-card.selected:focus-visible{outline:3px solid #fff2c8;outline-offset:3px}
+.real-table .playing-card .pick-badge{
+ position:absolute;
+ top:3px;
+ right:3px;
+ z-index:3;
+ display:grid;
+ place-items:center;
+ min-width:20px;
+ height:20px;
+ padding:0 2px;
+ border:2px solid #fff3cd;
+ border-radius:999px;
+ background:#8a5a12;
+ color:#fff8e3;
+ font:800 11px/1 system-ui,sans-serif;
+ box-shadow:0 2px 6px rgba(0,0,0,.5);
+ pointer-events:none;
+}
+.real-table .playing-card.selected-other .pick-badge{border-color:#d7f6ff;background:#0d5d74}
+.mini-hand .playing-card .pick-badge{top:2px;right:2px;min-width:14px;height:14px;padding:0 1px;border-width:1px;font-size:9px}
 .drawn-card-modal{
  display:flex;
  flex-direction:column;
@@ -1327,6 +1366,10 @@ input::placeholder{color:#7d867b}
  .real-table .playing-card.selectable:active{
   border-color:#f6cf7a;
   box-shadow:0 0 0 3px rgba(246,207,122,.68),2px 4px 6px rgba(0,0,0,.4);
+ }
+ .real-table .playing-card.selected-other:active{
+  border-color:#8fdcf0;
+  box-shadow:0 0 0 3px rgba(143,220,240,.68),2px 4px 6px rgba(0,0,0,.4);
  }
 }
 @media(pointer:coarse) and (min-width:561px) and (max-width:900px){

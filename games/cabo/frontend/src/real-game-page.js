@@ -123,16 +123,20 @@ function cardMarkup(card,{own,ownerId,s,g,me,initialActive,confirmed,initialCoun
  if(own&&confirmed.has(card.position))description+='，已查看';
  if(publicTarget)description+='，当前公开能力目标';
  if(selectable)description+='，可选择'+(targetLabel?'为'+targetLabel:'');
+ const swapRole=selected&&sel?.type==='Swap'?(own?'selected-own':'selected-other'):'';
+ const pickGlyph=selected?(sel?.type==='Swap'?(own?'己':'对'):'✓'):'';
+ if(selected)description+='，已选中'+(sel?.type==='Swap'?'为交换目标':'');
  const publicTitle=publicFace&&ability?' title="'+esc(ability.name+'：'+ability.effect)+'"':'';
  const aria=privateFace?'':' aria-label="第 '+(card.position+1)+' 张牌，'+description+'"';
  return '<button type="button" class="playing-card '+(face?'face-up':'face-down')+(privateFace?' private-face':'')+
-  (ability?' has-ability':'')+(selectable?' selectable':'')+(selected?' selected':'')+
+  (ability?' has-ability':'')+(selectable?' selectable':'')+(selected?' selected':'')+(swapRole?' '+swapRole:'')+
   (own&&confirmed.has(card.position)?' peek-confirmed':'')+(publicTarget?' public-ability-target':'')+
   '" '+(selectable?'data-action="'+esc(action)+'" aria-pressed="'+(selected?'true':'false')+'"':'disabled')+
   aria+publicTitle+'>'+
   (privateFace?'<span class="sr-only">第 '+(card.position+1)+' 张牌，私人查看：</span>':'')+
   '<span class="card-corner" aria-hidden="true">'+(face?esc(value):'✦')+'</span><span class="card-center">'+(face?esc(value):'CABO')+
-  '</span>'+(ability?abilityBadge(ability,privateFace):'<span class="card-corner bottom" aria-hidden="true">'+(face?esc(value):'✦')+'</span>')+'</button>';
+  '</span>'+(ability?abilityBadge(ability,privateFace):'<span class="card-corner bottom" aria-hidden="true">'+(face?esc(value):'✦')+'</span>')+
+  (pickGlyph?'<span class="pick-badge" aria-hidden="true">'+pickGlyph+'</span>':'')+'</button>';
 }
 function abilityActions(s,c,a){
  const locked=!!s.command||s.outcomeUnknown;
@@ -163,11 +167,16 @@ function seatStrip(s,g,me,{initial,active,turnExpired,confirmed}){
  const mine=g.active_turn?.acting_account_id===me.account_id;
  const timer=seconds=>'<span class="strip-timer" data-real-game-ability-timer role="timer">'+esc(timeText(seconds))+'</span>';
  if(initial){
-  if(!active||me.initial_peek_completed)return '';
+  if(me.initial_peek_completed)return '';
+  const ending=s.command?.scope==='initial'&&s.command.kind==='end';
+  if(!active&&!ending)return '';
+  if(ending)return strip('正在结束初始查看…',button('结束中…','realGameEnd','primary',true));
   const seen=confirmed.size;
   return strip('点击自己的手牌查看，最多两张不同的牌 · 已查看 '+seen+' / 2 · 剩余 '+Math.max(0,2-seen)+' 次。',
    button('结束初始查看','realGameEnd','primary',locked||turnExpired));
  }
+ // Final-turn info lives in the header's CABO slot; the strip stays reserved
+ // for the acting player's own step prompts.
  if(!mine||!c)return '';
  if(c.decision_type==='HandleMainCard'){
   const fromDraw=c.main_card?.source==='DrawPile';
@@ -187,14 +196,23 @@ function seatStrip(s,g,me,{initial,active,turnExpired,confirmed}){
   return strip(note,actions);
  }
  if(c.decision_type==='HandleReplacePlacement')
-  return strip('服务器要求先确认这张牌放回的位置与方向。',
+  return strip('请先确认这张牌放回的位置与方向。',
    button('完成放置','realGameViewPlacement','primary',locked||turnExpired));
  if(c.decision_type==='ChooseAbilityTarget'){
   const a=c.ability_targets;
   if(!a)return '';
   const swapping=a.ability_type==='Swap';
-  const partial=swapping&&sel?.type==='Swap'&&Number.isInteger(sel.ownPosition)&&!sel.otherOwnerAccountId;
-  const note='在牌桌上点击要'+(swapping?'交换':'查看')+'的牌'+(partial?' · 已选自己第 '+(sel.ownPosition+1)+' 张，再选对方一张':'')+
+  let pick='';
+  if(swapping&&sel?.type==='Swap'){
+   const ownPicked=Number.isInteger(sel.ownPosition);
+   const otherPicked=!!sel.otherOwnerAccountId&&Number.isInteger(sel.otherPosition);
+   pick=ownPicked||otherPicked
+    ?' · 已选 '+(ownPicked?'自己第 '+(sel.ownPosition+1)+' 张':'')+(ownPicked&&otherPicked?'、':'')+
+     (otherPicked?esc(playerName(g,sel.otherOwnerAccountId))+' 第 '+(sel.otherPosition+1)+' 张':'')+
+     (ownPicked&&otherPicked?'':'，再选'+(ownPicked?'对方':'自己')+'一张')
+    :' · 选自己一张、对方一张，顺序不限';
+  }
+  const note='在牌桌上点击要'+(swapping?'交换':'查看')+'的牌'+pick+
    (s.abilityRemainingSeconds!=null?' · 能力剩余 '+timer(s.abilityRemainingSeconds):'')+'。';
   return strip(note,abilityActions(s,c,a));
  }
@@ -259,21 +277,13 @@ function placementOverlay(s){
   '</section></div>';
 }
 function tableStatus(s,g,me,{initial,settling,active,turnExpired}){
- const c=s.context,locked=!!s.command||s.outcomeUnknown;
+ const c=s.context;
  const mine=g.active_turn?.acting_account_id===me.account_id;
  const lines=[];
  const add=(cls,text,actions='')=>lines.push('<div class="notice-line '+cls+'" role="'+(cls==='notice-error'?'alert':'status')+'">'+
   text+(actions?'<span class="notice-actions">'+actions+'</span>':'')+'</div>');
- if(g.phase==='FinalTurns')
-  add('notice-state','<strong>最后行动阶段</strong><span>CABO 呼叫者：'+esc(g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
-   '</span><span>剩余最后行动：'+esc(g.final_turns_remaining_account_ids.length?g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、'):'无')+'</span>');
- if(initial){
-  if(!me.initial_peek_completed){
-   if(s.command?.kind==='end')add('notice-pending','正在确认结束查看，等待服务器确认…');
-   else if(!active)add('notice-info','查看窗口已结束或暂不可用，阶段以服务器为准。');
-  }
- }else if(settling)add('notice-info','轮次结算中：本轮已结束，等待服务器完成结算…');
- else if(mine){
+ if(settling)add('notice-info','轮次结算中：本轮已结束，等待服务器完成结算…');
+ else if(!initial&&mine){
   if(!c)add('notice-info','正在从服务器获取你的合法操作。',button('同步状态','realGameRefresh','outline'));
   else if(!['ChooseAction','HandleMainCard','HandleReplacePlacement','ChooseAbilityTarget','ObserveAbilityReveal'].includes(c.decision_type))
    add('notice-info','当前决策类型尚未支持，请同步权威视图。',button('同步状态','realGameRefresh','outline'));
@@ -424,8 +434,21 @@ export function realGameMarkup(s,ui={}){
  const statusLine=tableStatus(s,g,me,{initial,settling,active,turnExpired});
  const canCallCabo=!!s.context&&s.context.decision_type==='ChooseAction'&&
   s.context.legal_actions.includes('CallCabo')&&acting===me.account_id;
- const caboButton=canCallCabo?'<button type="button" class="gold small" data-action="realGameCallCabo" aria-label="呼叫 CABO，进入最后行动"'+
-  (locked||turnExpired?' disabled':'')+' title="呼叫 CABO 后本局进入最后行动">呼叫 CABO</button>':'';
+ const caboReady=canCallCabo&&g.phase==='PlayerTurn'&&!locked&&!turnExpired;
+ // One stable slot for every felt phase. After the call the slot becomes a
+ // status chip of the same size, so the header keeps its height and no notice
+ // bar ever appears above the table.
+ const caboStatus=finalTurns?
+  '<span class="quiet small cabo-status" role="status" title="'+esc('最后行动阶段：CABO 呼叫者 '+
+   (g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
+   '，剩余最后行动 '+(g.final_turns_remaining_account_ids.length?g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、'):'无'))+'">'+
+  'CABO：'+esc(g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
+  ' · 剩余：'+esc(g.final_turns_remaining_account_ids.length?g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、'):'无')+'</span>':'';
+ const caboHint=caboReady?'呼叫 CABO，进入最后行动':
+  '呼叫 CABO，轮到你行动且尚未抽牌时可用';
+ const caboButton=caboStatus||(!intermission?
+  '<button type="button" class="'+(caboReady?'gold':'quiet')+' small cabo-action" data-action="realGameCallCabo"'+
+  ' aria-label="'+caboHint+'"'+(caboReady?'':' disabled')+' title="'+caboHint+'">呼叫 CABO</button>':'');
  const connWarning=!s.wsConnected?'<span class="conn-warning" role="status">● 未连接</span>':'';
  const gameDisband=ui.isHost===true?'<button type="button" class="menu-item danger" data-action="realGameDisband">解散房间</button>':'';
  const gameMenu='<details class="game-menu"><summary aria-label="更多游戏操作" title="更多游戏操作">更多</summary><div class="game-menu-panel">'+

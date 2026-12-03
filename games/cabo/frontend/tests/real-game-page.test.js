@@ -230,6 +230,25 @@ test('ChooseAction renders no action panel or bottom bar, and utilities live in 
  assert.ok(!html.includes('仅从抽牌堆抽到并弃掉时发动'));
 });
 
+test('The CABO slot holds its place across turns and only changes availability',()=>{
+ const tag=html=>(html.match(/<button[^>]*data-action="realGameCallCabo"[^>]*>/)||[''])[0];
+ const mine=tag(realGameMarkup(state()));
+ assert.match(mine,/class="gold small cabo-action"/,'my turn lights the slot');
+ assert.doesNotMatch(mine,/disabled/,'my turn leaves it clickable');
+ const theirs=tag(realGameMarkup(state({
+  view:view({active_turn:{id:turn,turn_number:2,acting_account_id:bob,started_at:now,deadline_at:deadline}}),
+  context:null
+ })));
+ assert.match(theirs,/class="quiet small cabo-action"/,'the slot stays while Bob acts');
+ assert.match(theirs,/disabled/,'it is unavailable outside my turn');
+ const afterDraw=tag(realGameMarkup(state({
+  context:context({decision_type:'HandleMainCard',legal_actions:['DiscardDrawPileCard','SingleCardReplace'],
+   main_card:{source:'DrawPile',value:7}}),currentActionValue:7
+ })));
+ assert.match(afterDraw,/class="quiet small cabo-action"/,'the slot survives my own draw step');
+ assert.match(afterDraw,/disabled/,'CABO cannot be called after drawing');
+});
+
 test('The host gets a disband action in the more menu',()=>{
  const html=realGameMarkup(state(),{isHost:true});
  assert.ok(html.includes('data-action="realGameDisband">解散房间'),'the host menu offers disband');
@@ -345,6 +364,38 @@ test('An incomplete pick renders no confirmation dialog',()=>{
  assert.ok(!abilityPickComplete(swap,{type:'Peek',position:1}));
 });
 
+test('Swap marks the picked own and opponent cards apart from other candidates',()=>{
+ const swap={decision_token:token,ability_type:'Swap',peek_candidates:[],spy_candidates:[],
+  swap_own_candidates:[{owner_account_id:me,position:0,face_up:false},{owner_account_id:me,position:1,face_up:false}],
+  swap_other_candidates:[{owner_account_id:bob,position:0,face_up:false},{owner_account_id:bob,position:1,face_up:false}]};
+ const base=()=>state({context:context({
+  decision_type:'ChooseAbilityTarget',legal_actions:['Swap','EndAbility'],ability_targets:swap})});
+ const card=(html,action)=>{
+  const start=html.indexOf('data-action="'+action+'"');
+  return start<0?'':html.slice(html.lastIndexOf('<button',start),html.indexOf('</button>',start)+9);
+ };
+ const ownOnly=realGameMarkup({...base(),abilitySelection:{type:'Swap',ownPosition:1}});
+ const ownCard=card(ownOnly,'realAbilitySwapOwn:1');
+ assert.match(ownCard,/class="[^"]*\bselected-own\b/);
+ assert.match(ownCard,/>己<\/span>/);
+ assert.match(ownCard,/aria-pressed="true"/);
+ assert.match(ownCard,/aria-label="[^"]*已选中为交换目标/);
+ assert.doesNotMatch(card(ownOnly,'realAbilitySwapOwn:0'),/selected/);
+ assert.match(ownOnly.slice(ownOnly.indexOf('class="seat-strip"')),/已选 自己第 2 张，再选对方一张/);
+
+ const otherOnly=realGameMarkup({...base(),abilitySelection:{type:'Swap',otherOwnerAccountId:bob,otherPosition:1}});
+ const otherCard=card(otherOnly,'realAbilitySwapOther:'+bob+':1');
+ assert.match(otherCard,/class="[^"]*\bselected-other\b/);
+ assert.match(otherCard,/>对<\/span>/);
+ assert.match(otherOnly.slice(otherOnly.indexOf('class="seat-strip"')),/已选 Bob 第 2 张，再选自己一张/);
+
+ const both=realGameMarkup({...base(),abilitySelection:{type:'Swap',ownPosition:0,otherOwnerAccountId:bob,otherPosition:1}});
+ assert.match(card(both,'realAbilitySwapOwn:0'),/\bselected-own\b/);
+ assert.match(card(both,'realAbilitySwapOther:'+bob+':1'),/\bselected-other\b/);
+ assert.doesNotMatch(card(both,'realAbilitySwapOwn:1'),/selected/);
+ assert.ok(both.includes('data-real-game-pick'),'a complete pick opens the confirmation dialog');
+});
+
 test('HandleReplacePlacement asks through a dialog and keeps no rail',()=>{
  const position=realGameMarkup(state({
   context:context({
@@ -369,7 +420,7 @@ test('HandleReplacePlacement asks through a dialog and keeps no rail',()=>{
  assert.ok(!position.includes('command-rail')&&!side.includes('command-rail'));
 });
 
-test('Status lines above the table carry settlement, failure and final-turn info without a pending banner',()=>{
+test('Status lines above the table carry settlement and failure without a pending banner',()=>{
  const settling=realGameMarkup(state({
   view:view({phase:'Settling',active_turn:null}),context:null,turnRemainingSeconds:null
  }));
@@ -416,17 +467,40 @@ test('The initial-peek strip counts views and offers only ending the window',()=
  assert.ok(!html.includes('felt-notice'));
 });
 
-test('FinalTurns shows the caller/remaining players and does not offer CABO',()=>{
+test('Ending the initial peek reports in the anchored strip without a server notice bar',()=>{
+ const initial=view({phase:'InitialPeek',active_turn:null,initial_peek_deadline_at:deadline,
+  players:[
+   {...player(me,'Alice',0,[{position:0,face_up:false},{position:1,face_up:false}]),
+    initial_peek_completed:false,initial_peek_confirmed_positions:[]},
+   player(bob,'Bob',1,[{position:0,face_up:false},{position:1,face_up:false}])
+  ]});
+ const html=realGameMarkup(state({
+  view:initial,context:null,peekAllowed:false,remainingSeconds:30,turnRemainingSeconds:null,
+  command:{scope:'initial',kind:'end',position:null,requestId:token,unknown:false}
+ }));
+ const strip=html.slice(html.indexOf('class="seat-strip"'),html.indexOf('class="self-name"'));
+ assert.ok(strip.includes('正在结束初始查看…'));
+ assert.ok(strip.includes('结束中…'));
+ assert.ok(!strip.includes('服务器'));
+ assert.ok(!html.includes('table-status'),'no top notice bar while the end command is in flight');
+ assert.ok(!html.includes('notice-pending'));
+});
+
+test('FinalTurns turns the CABO slot into a same-size status chip without any notice bar',()=>{
  const final=view({phase:'FinalTurns',cabo_caller_account_id:bob,
   final_turns_remaining_account_ids:[me]});
  const html=realGameMarkup(state({
   view:final,
   context:context({legal_actions:['DrawFromDrawPile','TakeFromDiscardPile']})
  }));
- assert.ok(html.includes('最后行动'));
- assert.ok(html.includes('CABO 呼叫者：Bob'));
- assert.ok(html.includes('剩余最后行动：Alice'));
- assert.ok(!html.includes('data-action="realGameCallCabo"'));
+ const header=html.slice(html.indexOf('class="game-meta"'),html.indexOf('class="table-zone"'));
+ assert.ok(header.includes('class="quiet small cabo-status"'),'the slot keeps its size in the header');
+ assert.ok(header.includes('CABO：Bob'));
+ assert.ok(header.includes('剩余：Alice'));
+ assert.ok(!html.includes('notice-state'),'final-turn info must not use the shifting top notice bar');
+ assert.ok(!html.includes('table-status'));
+ assert.ok(!html.includes('class="seat-strip"'),'no new strip appears inside the felt at the call');
+ assert.ok(!html.includes('data-action="realGameCallCabo"'),'CABO cannot be called twice');
  assert.ok(html.includes('data-action="realGameDraw"'));
 });
 

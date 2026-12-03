@@ -12,26 +12,42 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(outSrc, { recursive: true });
 
 const names = readdirSync(src);
-const digest = name => createHash('sha256').update(readFileSync(resolve(src, name))).digest('hex').slice(0, 8);
-const emitted = name => name.replace(/\.(js|css)$/, `.${digest(name)}.$1`);
-const byName = new Map(names.map(name => [name, emitted(name)]));
+const bodies = new Map(names.map(name => [name, readFileSync(resolve(src, name), 'utf8')]));
+const outputs = new Map();
+const emittedNames = new Map();
+const inProgress = new Set();
+const moduleImport = /from(\s*)(['"])\.\/([\w-]+\.js)\2/g;
 
-for (const name of names) {
-  const body = readFileSync(resolve(src, name), 'utf8');
+// Name each file by its emitted content so a dependency change also changes
+// every importer's hash; cached entry points then never reference stale modules.
+function emittedFor(name) {
+  if (emittedNames.has(name)) return emittedNames.get(name);
+  if (inProgress.has(name)) throw new Error(`Circular import involving ${name}`);
+  const body = bodies.get(name);
+  if (body == null) throw new Error(`Missing module ${name}`);
+  inProgress.add(name);
   const rewritten = name.endsWith('.js')
-    ? body.replace(/from(\s*)(['"])\.\/([\w-]+\.js)\2/g, (match, gap, quote, dep) =>
-      byName.has(dep) ? `from${gap}${quote}./${byName.get(dep)}${quote}` : match)
+    ? body.replace(moduleImport, (match, gap, quote, dep) =>
+      bodies.has(dep) ? `from${gap}${quote}./${emittedFor(dep)}${quote}` : match)
     : body;
-  writeFileSync(resolve(outSrc, byName.get(name)), rewritten);
+  inProgress.delete(name);
+  const hash = createHash('sha256').update(rewritten).digest('hex').slice(0, 8);
+  const emitted = name.replace(/\.(js|css)$/, `.${hash}.$1`);
+  emittedNames.set(name, emitted);
+  outputs.set(name, rewritten);
+  return emitted;
 }
 
+for (const name of names) emittedFor(name);
+for (const name of names) writeFileSync(resolve(outSrc, emittedNames.get(name)), outputs.get(name));
+
 let html = readFileSync(resolve(root, 'index.html'), 'utf8')
-  .replace('./src/style.css', `./src/${byName.get('style.css')}`)
-  .replace('./src/app.js', `./src/${byName.get('app.js')}`);
+  .replace('./src/style.css', `./src/${emittedNames.get('style.css')}`)
+  .replace('./src/app.js', `./src/${emittedNames.get('app.js')}`);
 // One preload wave instead of the import waterfall: at ~1.5s per tunnel
 // round trip, every import depth level costs a full request latency.
 const preloads = names.filter(name => name.endsWith('.js'))
-  .map(name => `<link rel="modulepreload" href="./src/${byName.get(name)}" />`)
+  .map(name => `<link rel="modulepreload" href="./src/${emittedNames.get(name)}" />`)
   .join('');
 html = html.replace('<script type="module"', `${preloads}<script type="module"`);
 
