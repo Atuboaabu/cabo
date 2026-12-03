@@ -823,7 +823,11 @@ input::placeholder{color:#7d867b}
 }
 .game-meta .cabo-action{flex:none;white-space:nowrap}
 .game-meta .cabo-action[disabled]{background:rgba(255,248,232,.05);border-color:rgba(232,203,136,.28);color:var(--cabo-cream-muted)}
-.game-meta .cabo-status{display:inline-flex;align-items:center;flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--cabo-cream)}
+.real-table .table-zone{position:relative}
+.final-turn-banner{position:absolute;top:-16px;left:50%;transform:translateX(-50%);z-index:4;width:max-content;max-width:min(640px,calc(100% - 24px));padding:6px 16px;border:1px solid var(--cabo-line-strong);border-radius:999px;background:linear-gradient(150deg,rgba(9,38,29,.96),rgba(4,22,16,.96));box-shadow:0 8px 22px rgba(2,12,9,.45),inset 0 1px 0 rgba(255,255,255,.05);color:var(--cabo-cream);font:11px/1.5 system-ui,sans-serif;text-align:center;pointer-events:none}
+@media(max-width:560px){
+ .final-turn-banner{max-width:calc(100% - 12px);padding:5px 12px;font-size:10px;line-height:1.5;border-radius:14px}
+}
 .conn-warning{font:700 12px system-ui,sans-serif;color:#f0b49c;border:1px solid rgba(240,180,156,.45);border-radius:999px;padding:7px 11px;white-space:nowrap}
 .game-menu{position:relative}
 .game-menu summary{list-style:none;display:inline-flex;align-items:center;min-height:34px;padding:7px 12px;border:1px solid var(--cabo-line-strong);border-radius:999px;background:rgba(232,203,136,.07);color:var(--cabo-cream);font:700 12px/1 system-ui,sans-serif;cursor:pointer}

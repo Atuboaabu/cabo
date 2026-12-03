@@ -486,21 +486,24 @@ test('Ending the initial peek reports in the anchored strip without a server not
  assert.ok(!html.includes('notice-pending'));
 });
 
-test('FinalTurns turns the CABO slot into a same-size status chip without any notice bar',()=>{
+test('FinalTurns shows a floating banner at the table edge and keeps the CABO slot disabled',()=>{
  const final=view({phase:'FinalTurns',cabo_caller_account_id:bob,
   final_turns_remaining_account_ids:[me]});
  const html=realGameMarkup(state({
   view:final,
   context:context({legal_actions:['DrawFromDrawPile','TakeFromDiscardPile']})
  }));
- const header=html.slice(html.indexOf('class="game-meta"'),html.indexOf('class="table-zone"'));
- assert.ok(header.includes('class="quiet small cabo-status"'),'the slot keeps its size in the header');
- assert.ok(header.includes('CABO：Bob'));
- assert.ok(header.includes('剩余：Alice'));
- assert.ok(!html.includes('notice-state'),'final-turn info must not use the shifting top notice bar');
- assert.ok(!html.includes('table-status'));
- assert.ok(!html.includes('class="seat-strip"'),'no new strip appears inside the felt at the call');
- assert.ok(!html.includes('data-action="realGameCallCabo"'),'CABO cannot be called twice');
+ const banner=(html.match(/<div class="final-turn-banner"[^>]*>([\s\S]*?)<\/div>/)||[])[1]||'';
+ assert.ok(banner.includes('最后行动阶段'));
+ assert.ok(banner.includes('CABO 呼叫者：Bob'));
+ assert.ok(banner.includes('剩余最后行动：Alice'));
+ assert.ok(html.indexOf('final-turn-banner')<html.indexOf('class="game-felt"'),
+  'the banner is anchored at the table edge, not in the header flow');
+ assert.ok(!html.includes('table-status'),'no in-flow notice bar above the table');
+ assert.ok(!html.includes('cabo-status'),'the notice does not reuse the CABO slot');
+ const slot=(html.match(/<button[^>]*data-action="realGameCallCabo"[^>]*>/)||[''])[0];
+ assert.ok(slot.includes('disabled'),'the slot stays in place but cannot be called again');
+ assert.ok(slot.includes('class="quiet small cabo-action"'));
  assert.ok(html.includes('data-action="realGameDraw"'));
 });
 

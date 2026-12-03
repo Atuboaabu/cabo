@@ -435,20 +435,19 @@ export function realGameMarkup(s,ui={}){
  const canCallCabo=!!s.context&&s.context.decision_type==='ChooseAction'&&
   s.context.legal_actions.includes('CallCabo')&&acting===me.account_id;
  const caboReady=canCallCabo&&g.phase==='PlayerTurn'&&!locked&&!turnExpired;
- // One stable slot for every felt phase. After the call the slot becomes a
- // status chip of the same size, so the header keeps its height and no notice
- // bar ever appears above the table.
- const caboStatus=finalTurns?
-  '<span class="quiet small cabo-status" role="status" title="'+esc('最后行动阶段：CABO 呼叫者 '+
-   (g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
-   '，剩余最后行动 '+(g.final_turns_remaining_account_ids.length?g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、'):'无'))+'">'+
-  'CABO：'+esc(g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
-  ' · 剩余：'+esc(g.final_turns_remaining_account_ids.length?g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、'):'无')+'</span>':'';
+ // One stable slot for every felt phase: after the call it stays a disabled
+ // button, so the header keeps its height. The phase notice is a separate
+ // floating banner anchored to the table edge, outside the document flow.
  const caboHint=caboReady?'呼叫 CABO，进入最后行动':
+  finalTurns?'呼叫 CABO，最后行动阶段已开始，不能再次呼叫':
   '呼叫 CABO，轮到你行动且尚未抽牌时可用';
- const caboButton=caboStatus||(!intermission?
+ const caboButton=!intermission?
   '<button type="button" class="'+(caboReady?'gold':'quiet')+' small cabo-action" data-action="realGameCallCabo"'+
-  ' aria-label="'+caboHint+'"'+(caboReady?'':' disabled')+' title="'+caboHint+'">呼叫 CABO</button>':'');
+  ' aria-label="'+caboHint+'"'+(caboReady?'':' disabled')+' title="'+caboHint+'">呼叫 CABO</button>':'';
+ const finalTurnBanner=finalTurns?
+  '<div class="final-turn-banner" role="status">最后行动阶段 · CABO 呼叫者：'+
+  esc(g.cabo_caller_account_id?playerName(g,g.cabo_caller_account_id):'待确认')+
+  ' · 剩余最后行动：'+(g.final_turns_remaining_account_ids.length?esc(g.final_turns_remaining_account_ids.map(id=>playerName(g,id)).join('、')):'无')+'</div>':'';
  const connWarning=!s.wsConnected?'<span class="conn-warning" role="status">● 未连接</span>':'';
  const gameDisband=ui.isHost===true?'<button type="button" class="menu-item danger" data-action="realGameDisband">解散房间</button>':'';
  const gameMenu='<details class="game-menu"><summary aria-label="更多游戏操作" title="更多游戏操作">更多</summary><div class="game-menu-panel">'+
@@ -463,7 +462,7 @@ export function realGameMarkup(s,ui={}){
  const discardAbility=cardAbility(discardValue);
  const discardLabel='弃牌堆顶牌'+(discardValue!=null?'：'+discardValue+(discardAbility?'，'+discardAbility.name+'（'+discardAbility.label+'）':''):'为空')+(canTake(s,g,me)?'，可取牌':'');
  return '<div class="game-shell real-table"><div class="game-header"><div><span class="eyebrow">真实对局'+(g.active_turn?' · 回合 '+esc(g.active_turn.turn_number):'')+'</span><h1>'+(intermission?'轮次间等待':initial?'初始查看手牌':settling?'轮次结算':finalTurns?'最后行动':'回合进行中')+'</h1></div><div class="game-meta"><span class="phase-chip">'+esc(phaseLabel(g.phase))+'</span><span class="timer" data-real-game-timer role="timer" aria-live="off">⏱ '+esc(timer)+'</span>'+caboButton+connWarning+gameMenu+'</div></div>'+
-  statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone"><div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
+  statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone">'+finalTurnBanner+'<div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
   '<div class="piles"><div class="pile-slot"><button type="button" class="deck'+(canDraw(s,g,me)?' interactive':'')+'" '+(canDraw(s,g,me)?'data-action="realGameDraw"':'disabled')+' aria-label="抽牌堆，'+(canDraw(s,g,me)?'可抽牌：':'')+esc(g.draw_pile.card_count)+' 张"><span>CABO</span></button><span>抽牌堆 · '+esc(g.draw_pile.card_count)+'</span></div>'+
   '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="'+esc(discardLabel)+'"'+(discardAbility?' title="'+esc(discardAbility.name+'：'+discardAbility.effect)+'"':'')+'><span>'+esc(discardValue??'—')+'</span>'+(discardAbility?'<span class="discard-ability" aria-hidden="true">'+esc(discardAbility.name)+'</span>':'')+'</button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
   '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand" style="--hand-count:'+me.hand_cards.length+'">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+
