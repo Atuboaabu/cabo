@@ -359,3 +359,14 @@ test('GameResult accepts completed/playing shapes and rejects winners when abort
  const {api:abortedApi}=apiFor(aborted);
  await assert.rejects(abortedApi.getResult(game),e=>e.code==='INVALID_RESPONSE');
 });
+
+test('The scoreboard reads the validated public progress from the result endpoint',async()=>{
+ const playing=completedResult({state:'Playing',completed_at:null,active_round_number:2,
+  latest_completed_round:null,previous_rounds:[],winner_account_ids:[]});
+ const {api,calls}=apiFor(playing);
+ const board=await api.getScoreboard(game);
+ assert.ok(calls[0].url.endsWith('/games/'+game+'/result'));
+ assert.deepEqual(board.players.map(p=>[p.account_id,p.game_total]),[[me,24],[bob,30]]);
+ const invalid=apiFor(completedResult({players:[]}));
+ await assert.rejects(invalid.api.getScoreboard(game),e=>e.code==='INVALID_RESPONSE');
+});

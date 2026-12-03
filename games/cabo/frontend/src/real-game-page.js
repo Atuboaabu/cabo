@@ -202,7 +202,7 @@ function seatStrip(s,g,me,{initial,active,turnExpired,confirmed}){
    actions+=button(count===1?'替换选中的 1 张':'替换选中的 '+count+' 张','realGameReplaceSelected','primary',
     (count>1&&!c.legal_actions.includes('MultiCardReplace'))||locked||turnExpired);
   if(wantsReplace)actions+=button('清除选择','realGameClearSelection','quiet',locked);
-  const note=hasCard?'点击自己的手牌选择要替换的牌'+(wantsReplace?' · 已选 '+count+' 张':' · 当前已选 0 张')
+  const note=hasCard?'点击自己的手牌选择要替换的牌'+(wantsReplace?' · 已选 '+count+' 张':'')
    :locked?'操作已提交，私人牌值已隐藏。':'正在读取抽到的牌，读取后会弹出牌面。';
   return strip(note,actions);
  }
@@ -440,7 +440,15 @@ export function realGameMarkup(s,ui={}){
    acting===p.account_id?'<span class="turn-mark">'+(p.account_id===me.account_id?'你的回合':'行动中')+'</span>':'';
   return value+publicAbilityMark(g,p);
  };
- const opponents=others.map((p,i)=>'<div class="opponent pos-'+positions[i]+'"><div class="opponent-name"><span class="player-bubble">'+esc(p.username[0]||'?')+'</span><strong>'+esc(p.username)+'</strong>'+mark(p)+'</div><div class="mini-hand">'+cards(p,false)+'</div><small>'+p.hand_cards.length+' 张牌</small></div>').join('');
+ // Always rendered with a reserved digit slot, so a late or changing total
+ // never reflows the name row.
+ const scoreChip=accountId=>{
+  const row=(s.scores||[]).find(x=>x.account_id===accountId);
+  const total=row?row.game_total:null;
+  return '<span class="seat-score" title="'+(Number.isInteger(total)?'本局累计 '+esc(total)+' 分':'正在读取本局累计分数')+'">累计 <b>'+
+   (Number.isInteger(total)?esc(total):'—')+'</b></span>';
+ };
+ const opponents=others.map((p,i)=>'<div class="opponent pos-'+positions[i]+'"><div class="opponent-name"><span class="player-bubble">'+esc(p.username[0]||'?')+'</span><strong>'+esc(p.username)+'</strong>'+mark(p)+scoreChip(p.account_id)+'</div><div class="mini-hand">'+cards(p,false)+'</div><small>'+p.hand_cards.length+' 张牌</small></div>').join('');
  const stripMarkup=seatStrip(s,g,me,{initial,active,turnExpired,confirmed});
  const statusLine=tableStatus(s,g,me,{initial,settling,active,turnExpired});
  const canCallCabo=!!s.context&&s.context.decision_type==='ChooseAction'&&
@@ -476,7 +484,7 @@ export function realGameMarkup(s,ui={}){
   statusLine+(intermission?intermissionMarkup(s,g,me):'<div class="table-zone">'+finalTurnBanner+swapNoticeMarkup(g,me,s.swapNotice)+'<div class="game-felt"><div class="felt-outline"></div><span class="felt-pip pip-a" aria-hidden="true">♤</span><span class="felt-pip pip-b" aria-hidden="true">♧</span>'+'<div class="top-players">'+opponents+'</div>'+
   '<div class="piles"><div class="pile-slot"><button type="button" class="deck'+(canDraw(s,g,me)?' interactive':'')+'" '+(canDraw(s,g,me)?'data-action="realGameDraw"':'disabled')+' aria-label="抽牌堆，'+(canDraw(s,g,me)?'可抽牌：':'')+esc(g.draw_pile.card_count)+' 张"><span>CABO</span></button><span>抽牌堆 · '+esc(g.draw_pile.card_count)+'</span></div>'+
   '<div class="pile-slot"><button type="button" class="deck discarded'+(canTake(s,g,me)?' interactive':'')+'" '+(canTake(s,g,me)?'data-action="realGameTakeDiscard"':'disabled')+' aria-label="'+esc(discardLabel)+'"'+(discardAbility?' title="'+esc(discardAbility.name+'：'+discardAbility.effect)+'"':'')+'><span>'+esc(discardValue??'—')+'</span>'+(discardAbility?'<span class="discard-ability" aria-hidden="true">'+esc(discardAbility.name)+'</span>':'')+'</button><span>弃牌堆 · '+esc(g.discard_pile.card_count)+'</span></div></div>'+
-  '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+'</div><div class="self-hand" style="--hand-count:'+me.hand_cards.length+'">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+
+  '<div class="self-seat">'+stripMarkup+'<div class="self-name"><span class="player-bubble">你</span><strong>'+esc(me.username)+'</strong>'+mark(me)+scoreChip(me.account_id)+'</div><div class="self-hand" style="--hand-count:'+me.hand_cards.length+'">'+cards(me,true)+'</div><small>'+me.hand_cards.length+' 张牌</small></div></div></div>')+
   (ui.showDrawnCard===false?'':drawnCardOverlay(s))+(ui.showReveal===false?'':revealOverlay(s))+
   (ui.showPick===false?'':confirmAbilityOverlay(s))+(ui.showPlacement===false?'':placementOverlay(s))+'</div>';
 }

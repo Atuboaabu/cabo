@@ -258,6 +258,8 @@ export function createGameApi({baseUrl=getAuthApiBaseUrl(),fetchImpl=globalThis.
   getDecisionContext:id=>request(id,'/decision-context','GET','context'),
   getAbilityReveal:id=>request(id,'/ability-reveal','GET','reveal'),
   getResult:id=>request(id,'/result','GET','result'),
+  // GameResult doubles as the public scoreboard while the game is live.
+  getScoreboard:id=>request(id,'/result','GET','result'),
   initialPeek:(id,requestId,position)=>{
    if(!uuid(requestId)||!integer(position)||position<0||position>3)throw new GameApiError('初始查看参数无效。');
    return request(id,'/commands/initial-peek','POST','peek',{request_id:requestId,position});

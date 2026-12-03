@@ -285,12 +285,32 @@ test('HandleMainCard lives in the seat strip, never in a rail or a detached pane
  assert.ok(strip.includes('查看这张牌'),'the popup can be reopened from the strip');
  assert.ok(strip.includes('弃掉抽到的牌 · 不发动功能'));
  assert.ok(!strip.includes('realGameReplaceSelected'),'replace waits for a selected card');
- assert.ok(strip.includes('当前已选 0 张'));
+ assert.ok(strip.includes('点击自己的手牌选择要替换的牌'));
  assert.ok(html.includes('class="table-status"')===false,'a plain own turn needs no status line');
  assert.ok(!html.includes('command-rail'));
  assert.ok(!html.includes('felt-notice'));
  assert.ok(!html.includes('real-table-bottom'));
  assert.ok(!html.includes('action-panel'));
+});
+
+test('Seat score chips show cumulative totals for every seat',()=>{
+ const html=realGameMarkup(state({scores:[
+  {account_id:me,game_total:12},{account_id:bob,game_total:7}
+ ]}));
+ const chips=html.match(/class="seat-score"/g)||[];
+ assert.equal(chips.length,2,'one chip per seat');
+ const self=html.slice(html.indexOf('class="self-name"'),html.indexOf('class="self-hand"'));
+ assert.ok(self.includes('累计 <b>12</b>'));
+ assert.ok(self.includes('本局累计 12 分'));
+ assert.ok(html.includes('累计 <b>7</b>'));
+});
+
+test('Seat score chips keep a stable placeholder until totals load',()=>{
+ const html=realGameMarkup(state());
+ const chips=html.match(/class="seat-score"/g)||[];
+ assert.equal(chips.length,2,'the chip slot is reserved before totals arrive');
+ assert.ok(html.includes('累计 <b>—</b>'));
+ assert.ok(html.includes('正在读取本局累计分数'));
 });
 
 test('Selecting a hand card adds the replace action to the same strip',()=>{

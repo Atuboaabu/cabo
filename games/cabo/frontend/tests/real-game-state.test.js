@@ -68,9 +68,9 @@ const resultPlaying={
 function harness({
  getGame=async()=>view(),getContext=async()=>context(),
  privateValue=9,privateError=null,reveal=null,result=resultCompleted,
- commandResponses={},getResult=async()=>result,fakeTimers=false
+ commandResponses={},getResult=async()=>result,getScoreboard=async()=>result,fakeTimers=false
 }={}){
- const logs={game:0,context:0,private:0,reveal:0,result:0,sockets:0,commands:[]};
+ const logs={game:0,context:0,private:0,reveal:0,result:0,scores:0,sockets:0,commands:[]};
  const api={
   async getGame(){logs.game++;return getGame();},
   async getDecisionContext(){logs.context++;return getContext();},
@@ -78,7 +78,8 @@ function harness({
   async getAbilityReveal(){logs.reveal++;if(!reveal)throw Object.assign(Error('no reveal'),{status:404});return reveal;},
   async getInitialPeekView(){return {game_session_id:game,account_id:me,deadline_at:farDeadline,
    server_time:far,revealed_cards:[],remaining_peek_count:2};},
-  async getResult(){logs.result++;return getResult();}
+  async getResult(){logs.result++;return getResult();},
+  async getScoreboard(){logs.scores++;return getScoreboard();}
  };
  for(const name of ['initialPeek','completeInitialPeek','drawFromDrawPile','takeFromDiscardPile','discardDrawPileCard','singleCardReplace',
   'multiCardReplace','completeReplacePlacement','discardDrawPileCardWithAbility',
@@ -369,6 +370,52 @@ test('Opening a Playing result preserves the GameView and can return to the tabl
  assert.equal(games.state.view.id,game);
  assert.equal(logs.result,1);
  assert.equal(logs.commands.length,0,'closing a mid-round result is not a round confirmation');
+});
+
+test('Entering a live game loads the public scoreboard without opening the result view',async()=>{
+ const {games,logs}=harness({
+  getScoreboard:async()=>({players:[
+   {account_id:me,username:'Alice',seat_index:0,game_total:10,score_reset_used:false},
+   {account_id:bob,username:'Bob',seat_index:1,game_total:18,score_reset_used:false}]})
+ });
+ assert.equal(await games.enter(game,room),true);
+ assert.deepEqual(games.state.scores,[
+  {account_id:me,game_total:10},{account_id:bob,game_total:18}]);
+ assert.equal(games.state.showResult,false);
+ assert.equal(games.state.roundPopup,false);
+ assert.equal(logs.scores,1);
+ assert.equal(logs.result,0,'the scoreboard read is not a settlement read');
+});
+
+test('The scoreboard is read once per game and settlement reads refresh the totals',async()=>{
+ const played={...resultPlaying,players:[
+  {account_id:me,username:'Alice',seat_index:0,game_total:20,score_reset_used:false},
+  {account_id:bob,username:'Bob',seat_index:1,game_total:26,score_reset_used:false}]};
+ let current=view();
+ const {games,logs}=harness({getGame:async()=>current,result:played,
+  getScoreboard:async()=>({players:[
+   {account_id:me,username:'Alice',seat_index:0,game_total:10,score_reset_used:false},
+   {account_id:bob,username:'Bob',seat_index:1,game_total:18,score_reset_used:false}]})});
+ await games.enter(game,room);
+ current=view({state_revision:5});
+ assert.equal(await games.refresh(),true);
+ assert.equal(logs.scores,1,'a later refresh reuses the loaded scoreboard');
+ assert.equal(await games.openResult(),false);
+ assert.equal(games.state.scores[1].game_total,26,'the settlement payload refreshes the totals');
+ assert.equal(logs.result,1);
+ assert.equal(logs.scores,1,'a settlement read is not a second scoreboard read');
+ assert.equal(games.closeResult(),true);
+});
+
+test('A failing scoreboard read leaves the placeholder without surfacing an error',async()=>{
+ const {games,logs}=harness({
+  getScoreboard:async()=>{throw Object.assign(Error('forbidden'),{status:403});}
+ });
+ assert.equal(await games.enter(game,room),true);
+ assert.equal(games.state.scores,null);
+ assert.equal(games.state.error,'');
+ assert.equal(games.state.showResult,false);
+ assert.equal(logs.scores,1);
 });
 
 test('A round transition opens the settlement popup once and closing enters the table',async()=>{

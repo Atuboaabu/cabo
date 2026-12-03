@@ -57,10 +57,10 @@ export function createRealGameState({
   turnDeadlineMs:null,turnRemainingSeconds:null,readyDeadlineMs:null,readyRemainingSeconds:null,
   context:null,currentActionValue:null,abilityReveal:null,
   abilityDeadlineMs:null,abilityRemainingSeconds:null,replaceSelection:[],abilitySelection:null,
-  swapNotice:null,
+  swapNotice:null,scores:null,
   result:null,resultLoading:false,resultError:'',showResult:false,roundPopup:false,terminal:false};
  let generation=0,socket=null,pollTimer=null,clockTimer=null,reconnectTimer=null,reconnectAttempt=0;
- let queued=false,reading=false,privateRequest=0,actionRequest=0,resultRequest=0,timeoutAttempts=0,offsetMs=0;
+ let queued=false,reading=false,privateRequest=0,actionRequest=0,resultRequest=0,scoreRequest=0,timeoutAttempts=0,offsetMs=0;
  let expectedRoomId=null,endedLocally=false,expired=false,deadlineTimer=null,actionTimer=null,handshakeTimer=null;
  let highestRevision=-1,resultRecheck=false,pendingDrawValue=null,pendingDrawTurnId=null;
  let abortedNotified=false,reconnectSuppressed=false,changeRunning=false,changeQueued=false,forcedCloseFlow=null;
@@ -117,12 +117,13 @@ export function createRealGameState({
  }
  function reset({keepLocator=false}={}){
   generation++;cancelTimers();closeSocket();
-  clearPrivate();resultRequest++;state.acceptedPositions.clear();state.view=null;state.loading=false;state.error='';
+  clearPrivate();resultRequest++;scoreRequest++;state.acceptedPositions.clear();state.view=null;state.loading=false;state.error='';
   state.wsConnected=false;state.command=null;state.outcomeUnknown=false;state.deadlineMs=null;
   state.remainingSeconds=null;state.turnDeadlineMs=null;state.turnRemainingSeconds=null;
   state.readyDeadlineMs=null;state.readyRemainingSeconds=null;
   state.context=null;state.currentActionValue=null;state.abilityReveal=null;state.abilityDeadlineMs=null;
   state.abilityRemainingSeconds=null;state.replaceSelection=[];state.abilitySelection=null;
+  state.scores=null;
   state.result=null;state.resultLoading=false;state.resultError='';state.showResult=false;state.roundPopup=false;state.terminal=false;
   queued=false;reading=false;timeoutAttempts=0;reconnectAttempt=0;resultRecheck=false;
   expectedRoomId=null;endedLocally=false;expired=false;highestRevision=-1;pendingDrawValue=null;pendingDrawTurnId=null;
@@ -454,7 +455,24 @@ function applyTurnView(v){
   scheduleActionDeadline();
   return true;
  }
- async function loadResult({silent=false,afterChange=false,roundPopup=false}={}){
+ const applyScores=r=>{
+ if(!Array.isArray(r?.players))return;
+ state.scores=r.players.map(p=>({account_id:p.account_id,game_total:p.game_total}));
+};
+// Decorative read: a failure keeps the stable placeholder, and silent callers
+// let the surrounding refresh render once.
+async function loadScores({silent=false}={}){
+ if(!state.gameId||state.terminal)return false;
+ const id=state.gameId,token=generation,seq=++scoreRequest;
+ try{
+  const r=await api.getScoreboard(id);
+  if(token!==generation||seq!==scoreRequest||state.gameId!==id||state.terminal)return false;
+  applyScores(r);
+  if(!silent)emit();
+  return true;
+ }catch{return false;}
+}
+async function loadResult({silent=false,afterChange=false,roundPopup=false}={}){
   if(!state.gameId)return false;
   const id=state.gameId,token=generation,seq=++resultRequest;
   if(roundPopup)state.roundPopup=true;
@@ -463,7 +481,7 @@ function applyTurnView(v){
   try{
    const r=await api.getResult(id);
    if(token!==generation||seq!==resultRequest||state.gameId!==id)return false;
-   state.result=r;state.resultLoading=false;state.resultError='';
+   state.result=r;applyScores(r);state.resultLoading=false;state.resultError='';
    if(r.state==='Playing'){
     state.terminal=false;
     if(silent&&afterChange)return false;
@@ -513,6 +531,10 @@ function applyTurnView(v){
    state.view=v;state.error='';state.loading=false;state.resultError='';
    resultRecheck=false;
    if(state.terminal){state.terminal=false;state.result=null;state.showResult=false;state.roundPopup=false;}
+   // The intermission route below loads the settlement, which carries the
+   // same public progress; skip a duplicate scoreboard read there.
+   if(!state.terminal&&v.state==='Playing'&&v.phase!=='RoundIntermission'&&state.scores===null)
+    await loadScores({silent:true});
    // A settlement overlay belongs to the phase that showed it. Once authority
    // moves past the intermission (or the entry peek), a stale overlay must not
    // keep covering the new round.
@@ -596,7 +618,10 @@ function applyTurnView(v){
  }
  async function enter(id,roomId=null){
   if(!UUID.test(id||''))return false;
-  if(state.gameId?.toLowerCase()===id.toLowerCase()&&(state.view||state.terminal)&&(!roomId||state.view?.room_id===roomId))return true;
+  if(state.gameId?.toLowerCase()===id.toLowerCase()&&(state.view||state.terminal)&&(!roomId||state.view?.room_id===roomId)){
+   if(state.view&&!state.terminal&&state.scores===null)void loadScores();
+   return true;
+  }
   reset();expectedRoomId=roomId;state.gameId=id;save(id);state.loading=true;emit();
   const ok=await refresh();
   if(state.terminal)return true;

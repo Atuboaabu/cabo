@@ -713,6 +713,13 @@ input::placeholder{color:#7d867b}
  padding:2px 8px;border:1px solid rgba(232,203,136,.25);border-radius:999px;
  background:rgba(6,32,24,.45);color:#d8c7a6;font:700 10px/1.3 system-ui,sans-serif;
 }
+.seat-score{
+ display:inline-flex;align-items:center;gap:3px;
+ padding:1px 7px;border:1px solid rgba(232,203,136,.35);border-radius:999px;
+ background:rgba(6,32,24,.5);color:#d8c7a6;
+ font:700 10px/1.5 system-ui,sans-serif;white-space:nowrap;
+}
+.seat-score b{min-width:3ch;text-align:center;color:var(--cabo-brass-hi);font-variant-numeric:tabular-nums}
 .playing-card{border-color:#e9deb9;box-shadow:3px 5px 9px rgba(0,0,0,.45)}
 .playing-card.face-down{
  background:repeating-linear-gradient(45deg,#123f32,#123f32 3px,#1b5844 3px,#1b5844 6px);
@@ -792,21 +799,23 @@ input::placeholder{color:#7d867b}
  display:flex;
  align-items:center;
  justify-content:center;
- gap:12px;
+ gap:10px;
  flex-wrap:wrap;
- width:100%;
- padding:9px 14px;
+ width:fit-content;
+ max-width:100%;
+ margin:0 auto;
+ padding:7px 12px;
  border:1px solid var(--cabo-line-strong);
- border-radius:14px;
+ border-radius:12px;
  background:linear-gradient(150deg,rgba(9,38,29,.94),rgba(4,22,16,.94));
  box-shadow:0 10px 26px rgba(2,12,9,.34),inset 0 1px 0 rgba(255,255,255,.05);
  color:var(--cabo-cream);
 }
-.strip-copy{flex:1 1 220px;min-width:0}
-.strip-note{margin:0;color:#e8dabf;font:12px/1.55 system-ui,sans-serif;text-align:center}
+.strip-copy{flex:0 1 auto;min-width:0}
+.strip-note{margin:0;color:#e8dabf;font:12px/1.5 system-ui,sans-serif;text-align:center}
 .strip-timer{font-variant-numeric:tabular-nums;font-weight:700;color:var(--cabo-brass-hi)}
-.strip-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
-.strip-actions .primary,.strip-actions .outline,.strip-actions .gold,.strip-actions .quiet{min-height:40px;padding:9px 16px;font-size:13px;border-radius:10px}
+.strip-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.strip-actions .primary,.strip-actions .outline,.strip-actions .gold,.strip-actions .quiet{min-height:36px;padding:7px 13px;font-size:12.5px;border-radius:9px}
 .strip-actions .quiet{background:rgba(255,248,232,.08);border-color:rgba(232,203,136,.38);color:var(--cabo-cream)}
 .modal-note{margin:0;color:#6a5b45;font:13px/1.6 system-ui,sans-serif}
 .confirm-modal .modal-note{margin:2px 0 20px;color:#3f4a41;font-size:14px}
@@ -993,6 +1002,7 @@ input::placeholder{color:#7d867b}
  .real-table .turn-mark{font-size:9px;padding:2px 6px}
  .real-table .opponent-name strong,.real-table .self-name strong{font-size:12px}
  .real-table .opponent>small,.real-table .self-seat>small{font-size:9px;padding:1px 6px}
+ .seat-score{font-size:9px;padding:1px 5px;gap:2px}
  .felt-outline::after{display:none}
  .table-status{width:calc(100% - 4px);font-size:11px}
  /* The felt is 606px tall on phones; 39% put the piles against the top
@@ -1002,7 +1012,7 @@ input::placeholder{color:#7d867b}
     tightening bottom curve instead of sitting in the oval's narrow tip. */
  .real-table .self-seat{bottom:12%;gap:6px}
  .real-table .self-seat>small{display:none}
- .seat-strip{flex-direction:column;padding:7px 9px;gap:6px}
+ .seat-strip{width:100%;flex-direction:column;padding:7px 9px;gap:6px}
  .strip-copy{flex:none;width:100%}
  .strip-note{-webkit-line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;font-size:11px}
  .strip-actions{gap:6px}
